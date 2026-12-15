@@ -14,11 +14,13 @@ Keep a checklist (a todo list) of the 8 steps below and update it as you go.
 
 ## Ground rules
 
-- **Never print, log or paste a secret**: GitHub tokens, Tailscale auth keys, Claude logins, Orca
+- **Never print, log or paste a secret**: GitHub tokens, Tailscale auth keys, agent logins, Orca
   pairing links (`orca://pair?...`). Secrets are typed by the user in a terminal you open for
   them, or passed from one command to the next inside a single shell pipeline.
 - **Ask before any write outside this machine and the server**: commits or PRs on the user's
   repo, issues, repository settings. Show what you will do, then wait for a yes.
+- On Linux use `orca-ide` for all local `orca` commands below. The system `orca` may be
+  the GNOME screen reader. Do not change the server's `orca` username.
 - Interactive steps run in a terminal you open with
   `orca terminal create --title "<what>" --command "<cmd>" --focus`: the user types there,
   you watch with `orca terminal read` / `orca terminal wait`.
@@ -31,6 +33,7 @@ Keep a checklist (a todo list) of the 8 steps below and update it as you go.
 Ask in one message, with defaults:
 - the server: `user@host` and SSH port of an **Ubuntu 24.04** server they can reach as root
   (4 vCPU and 8 GB of RAM recommended; agents running in parallel need the memory);
+- Claude Code (default), Codex, or both. Use the user's choice if already given;
 - the GitHub repo the squad will work on (`owner/name`);
 - the name of the server in Orca and in their tailnet (default `agentic-squad`);
 - whether this server will host other squads later. If so, set `bot_prefix` in the profile
@@ -58,16 +61,22 @@ If not, draft it:
    Ask in the same message, with its default, for `large_diff_lines`: the PR size (in lines,
    generated files and lockfiles aside) above which the squad waits for them before release.
    1000 by default; leave the field out if they keep the default.
+   For Claude, keep the template defaults. For Codex alone, set `agent: codex` and remove
+   the Claude `model` line. For both, uncomment the template's `agents` line: Codex handles
+   discovery, spec review, development and release. Claude handles the rest, including tests
+   and code review. Show the split with the profile. Leave fallback off unless requested.
 3. Copy `templates/.factory/policy.yaml` as is: tell the user it is theirs to edit.
 4. Add `templates/.github/workflows/factory-guard.yml` and the two issue templates
    (`templates/.github/ISSUE_TEMPLATE/`). If `support_label` is not `support`, update the
    feedback template's label.
-5. Show the files, then **ask** whether to open a PR on their repo with them
+5. Run the validation below. Show the files, then **ask** whether to open a PR on their repo with them
    (`chore: add agentic-squad profile`). The squad reads `.factory/` from the default branch,
    so the PR must be merged before step 6. The user merges it.
 
-Validate the profile before moving on: `python3 squad/render.py --project <clone> --out <tmp>`
+Validate the profile before opening the PR (also validate an existing profile from its clone): `python3 squad/render.py --project <clone> --out <tmp>`
 must succeed (it needs PyYAML; `uv run --no-project --with pyyaml python3 ...` works too).
+Use the rendered `SQUAD_AGENTS` value and foreman settings below. An existing profile wins
+over defaults. If the requested split differs, propose the profile change first.
 
 ## 3. The server
 
@@ -78,9 +87,10 @@ Tailscale login link the user must open:
 ```sh
 scp -P <port> install/bootstrap.sh install/gh-login.sh <user@host>:
 orca terminal create --title "Server bootstrap" --focus \
-  --command "ssh -t -p <port> <user@host> 'TS_HOSTNAME=<name> NODE_MAJOR=<toolchain.node or empty> SQUAD_MODEL=<model> bash bootstrap.sh'"
+  --command "ssh -t -p <port> <user@host> 'TS_HOSTNAME=<name> NODE_MAJOR=<toolchain.node or empty> SQUAD_AGENTS=<claude|codex|both> bash bootstrap.sh'"
 ```
 
+Only add `SQUAD_MODEL=<model>` if the default agent is Claude with a pinned model.
 Tell the user to open the link and approve the machine in Tailscale. When they confirm, run
 the same command again yourself (no terminal needed): it installs the Orca service and prints
 the server's Tailscale IP. Check `ssh ... 'sudo -iu orca orca-ide status'`.
@@ -99,11 +109,13 @@ orca status --environment <name>
 
 ## 5. The accounts (the user types, you watch)
 
-**Claude.** Open a terminal:
-`ssh -t -p <port> <user@host> 'sudo -iu orca orca-ide account add --agent claude'`.
-The user signs in in their browser. Then select that account yourself, or the bots will fail
-with "Claude isn't signed in": `sudo -iu orca orca-ide account list --agent claude` to find it,
-then `sudo -iu orca orca-ide account select --agent claude --account <id>`.
+**Agents.** Check `sudo -iu orca orca-ide agent installed`. For each selected CLI
+(`claude`, `codex`, or each in turn for both), replace `<cli>` below. Reuse an already
+selected account. Otherwise open a terminal:
+`ssh -t -p <port> <user@host> 'sudo -iu orca orca-ide account add --agent <cli>'`.
+Let the user sign in. Find the account with `sudo -iu orca orca-ide account list --agent <cli>`,
+then run `sudo -iu orca orca-ide account select --agent <cli> --account <id>`.
+Verify selection before proceeding. Never substitute another CLI on login failure.
 
 **GitHub.** The bots act with a **fine-grained token limited to the one repo**. Ask the user to
 create it at https://github.com/settings/personal-access-tokens/new with:
@@ -132,7 +144,7 @@ the default branch yet: go back to step 2.
 ## 7. The foreman, then the squad
 
 1. Ask the user to create the first bot in Orca: **Bots → + → New bot**, named exactly as the foreman's name from step 6,
-   computer **`<name>`** (the server, not this computer), agent Claude → Create.
+   computer **`<name>`** (the server, not this computer), agent and optional model printed by the renderer → Create.
 2. Install its instructions: `ssh ... "sudo -iu orca /home/orca/agentic-squad/squad/apply.sh"`.
    It installs the foreman's SOUL and creates the labels. It ends with "bots to create first:"
    and exit code 2: that is expected, the foreman creates them next.
@@ -147,7 +159,7 @@ the default branch yet: go back to step 2.
 
 ## 8. First run
 
-Check the automations exist: `ssh ... "sudo -iu orca orca-ide automations list"`.
+Check all 10 automations against the rendered bot, agent and model (use `automations show <id>` for details): `ssh ... "sudo -iu orca orca-ide automations list"`.
 
 Then **offer** (ask first) to open a first issue with the "New topic" template, about a small
 real problem in their repo. Within 3 minutes the PO bot picks it up and asks the user for a

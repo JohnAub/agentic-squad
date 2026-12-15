@@ -2,9 +2,10 @@
 
 Problems met while building and running the kit, and their fix.
 
-## The bots fail with "Claude isn't signed in"
-The Claude account was added but not **selected**: Orca stays on its `system` account.
-`sudo -iu orca orca-ide account select --agent claude --account <id>`.
+## Claude or Codex is not signed in
+Check `sudo -iu orca orca-ide account list --agent <cli>`, then
+`sudo -iu orca orca-ide account select --agent <cli> --account <id>` for the affected CLI
+(`claude` or `codex`). Each has its own selection.
 
 ## An automation never runs, and nothing says why
 Its precheck exits non-zero, so the run is skipped silently. Run the precheck by hand as the

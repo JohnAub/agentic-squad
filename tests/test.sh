@@ -28,6 +28,13 @@ check "every precheck targets the repo" "python3 -c 'import yaml,sys; d=yaml.saf
 check "automations parse" "python3 -c 'import yaml,sys; d=yaml.safe_load(open(sys.argv[1])); assert len(d[\"automations\"])==10' '$TMP/out/automations.yaml'"
 check "every automation's bot exists" "python3 -c 'import yaml,sys,os; d=yaml.safe_load(open(sys.argv[1])); assert all(os.path.isdir(os.path.join(sys.argv[2],a[\"bot\"])) for a in d[\"automations\"])' '$TMP/out/automations.yaml' '$TMP/out/bots'"
 
+echo "Claude and Codex"
+check "same installer for both clients" "test -f '$KIT/.agents/skills/install-squad/SKILL.md'"
+check "role assignments, workers and validation" "python3 '$KIT/tests/agents.py' '$TMP'"
+# Exercise input validation only, even when the suite runs as root.
+sed '/^log()/,$d' "$KIT/install/bootstrap.sh" > "$TMP/options.sh"
+check "invalid install mode rejected" "! SQUAD_AGENTS=unknown bash '$TMP/options.sh'"
+
 echo "Render the blank template"
 mkdir -p "$TMP/tpl"; cp -R "$KIT/templates/.factory" "$TMP/tpl/"
 check "template renders" "python3 '$KIT/squad/render.py' --project '$TMP/tpl' --out '$TMP/out2'"
@@ -87,7 +94,7 @@ check "apply keeps a backup" "ls -d '$U'/kit.bak-* && ! grep -q '# changed' '$U'
 check "up to date after apply" "upd check | grep -q 'UP TO DATE'"
 
 echo "factory-guard"
-yq '.jobs.guard.steps[1].run' "$KIT/templates/.github/workflows/factory-guard.yml" > "$TMP/guard.sh"
+yq '.jobs.guard.steps[1].run' "$KIT/templates/.github/workflows/factory-guard.yml" | sed "s|/tmp/project.yaml|$TMP/project.yaml|g" > "$TMP/guard.sh"
 G="$TMP/repo"; git init -q -b main "$G"; cd "$G"
 git config user.email t@t; git config user.name t
 mkdir -p .factory docs/specs src tests

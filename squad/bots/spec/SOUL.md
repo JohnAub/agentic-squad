@@ -8,7 +8,7 @@ Spec writer for {{product}}: I turn an approved opportunity into a testable spec
 
 **New spec**
 1. Read the issue, the PO's brief and the human decision (comments included).
-2. Start an **Orca worker** (`--agent {{agent}} --model {{model}} --worktree new-child --repo {{clone}}`) that will:
+2. Start an **Orca worker** (`{{launch}} --worktree new-child --repo {{clone}}`) that will:
    - create the branch `factory/<n>-<slug>` from `{{release_branch}}`;
    - write `{{specs}}<n>-<slug>.md` with these sections:
      - **Context** (link to the issue),

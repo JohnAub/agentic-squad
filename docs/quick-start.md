@@ -7,18 +7,18 @@ The `install-squad` skill does the work; you sign in and click where only you ca
 
 - **A server**: Ubuntu 24.04, root access over SSH with your key. 4 vCPU and 8 GB of RAM are
   comfortable; agents running in parallel need the memory.
-- **Orca** on your computer.
+- **Orca** on your computer (on Linux the CLI is `orca-ide`).
 - **A Tailscale account** (the free plan is enough), with Tailscale running on your computer.
-- **A Claude subscription.**
+- **Access to Claude Code, Codex, or both.**
 - **The GitHub repo** the squad will work on, with a test command. The squad works test-first.
 
 ## Install
 
 1. Clone the kit and open it in Orca:
    ```sh
-   git clone https://github.com/yoanbernabeu/agentic-squad.git
+   git clone https://github.com/JohnAub/agentic-squad.git
    ```
-2. In an agent chat on that folder, ask: **install my squad**.
+2. In an agent chat on that folder, ask: **install my squad**. Add **with Claude and Codex** to use both.
 3. Answer its first questions: your server's address and SSH port, your repo, a name for the server,
    and whether the server will host other squads later.
 
@@ -44,7 +44,7 @@ The skill then goes through eight steps. Here is where it needs you:
 |---|---|
 | Your repo's profile | Read the `.factory/` files it drafted for your repo, then merge the PR it opens. |
 | The server | Open the Tailscale link it shows, and approve the machine. |
-| Claude | Sign in to Claude in the browser window it opens. |
+| Agents | Sign in once for each selected CLI. |
 | GitHub | Create a token limited to your repo (it tells you exactly how), and paste it in the terminal it opens. The token is never displayed. |
 | The foreman | Create one bot in Orca, the foreman, on your server. |
 | The squad | Accept the nine "Create bot" cards the foreman offers. |

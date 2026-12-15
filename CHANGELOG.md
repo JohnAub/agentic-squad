@@ -6,6 +6,9 @@ from its first release.
 ## Unreleased
 
 ### Added
+- Choose Claude Code, Codex or both during installation. Assign agents and models by role,
+  with an optional worker retry on quota refusal. Existing Claude profiles still work.
+- This fork checks for updates from `JohnAub/agentic-squad`.
 - The kit: ten bots (foreman, discovery, po, spec, spec-review, gatekeeper, tests, dev, review,
   release), their scheduled automations and labels, rendered for any repo from a
   `.factory/project.yaml` profile and a `.factory/policy.yaml` policy.

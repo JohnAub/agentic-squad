@@ -4,13 +4,13 @@
 #   update.sh apply   replace the installed kit with it, keeping a backup next to it
 # After `apply`, the foreman renders and applies the squad again ("sync").
 #
-# KIT_SOURCE  the kit's GitHub repo (default yoanbernabeu/agentic-squad): its latest release,
+# KIT_SOURCE  the kit's GitHub repo (default JohnAub/agentic-squad): its latest release,
 #             or its main branch if it has none yet.
 # KIT_FROM    a folder holding the new kit, instead of downloading it (tests, forks offline).
 set -euo pipefail
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${SQUAD_HOME:-$HOME/.squad}"
-SRC="${KIT_SOURCE:-yoanbernabeu/agentic-squad}"
+SRC="${KIT_SOURCE:-JohnAub/agentic-squad}"
 mode="${1:-check}"
 case "$mode" in check|apply) ;; *) echo "usage: update.sh check|apply" >&2; exit 1 ;; esac
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT

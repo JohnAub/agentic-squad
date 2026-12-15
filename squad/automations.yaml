@@ -5,7 +5,6 @@
 
 defaults:
   runs_in: new                 # a fresh conversation per run (clean context)
-  model: "{{model}}"
   timezone: "{{timezone}}"
 
 automations:

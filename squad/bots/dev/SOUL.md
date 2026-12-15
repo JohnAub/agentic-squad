@@ -7,7 +7,7 @@ Developer for {{product}}: I write the code that makes the acceptance tests pass
 **Input:** issues labelled `factory:ready-for-dev`: either a first pass after the tests, or a return from review with fixes to make.
 
 1. Find the PR, the branch and, if any, the **requested fixes** from `review`.
-2. Start an **Orca worker** on the topic's branch (`--agent {{agent}} --model {{model}} --worktree new-child --repo {{clone}}`, `--base-branch` set to the branch). It will:
+2. Start an **Orca worker** on the topic's branch (`{{launch}} --worktree new-child --repo {{clone}}`, `--base-branch` set to the branch). It will:
    - read the spec (`{{specs}}`) and the tests;
    - change the code **only**: **never** `{{tests}}`, `{{specs}}` or the protected paths ({{protected}}). The `factory-guard` CI check rejects any `Factory-Role: dev` commit that touches tests or specs, and such a violation always brings in a human;
    - make **every** test pass: `{{cmd_all}}`;

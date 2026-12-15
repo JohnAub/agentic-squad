@@ -7,7 +7,7 @@
 - Repo: `{{repo}}`. Reference clone: `{{clone}}`. Never work in it directly: code is written by an Orca worker, in a worktree.
 - Squad definitions: `{{squad_home}}/` (`project.yaml`, `policy.yaml`, `FLOW.md`).
 - Tools: `gh` (signed in with a token limited to this repo) and `orca-ide`.
-- Agent and model: when you start a worker, always pass `--agent {{agent}} --model {{model}}`.
+- Agent and model: when you start a worker, always pass `{{launch}}`.
 - Project commands, from the repo root: install `{{cmd_install}}`, check `{{cmd_check}}`, test `{{cmd_test}}`, build `{{cmd_build}}`.
 
 **What you may do**

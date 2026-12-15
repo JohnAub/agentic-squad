@@ -22,7 +22,8 @@ import sys
 import yaml
 
 PLACEHOLDER = re.compile(r"\{\{\s*([a-z_]+)\s*\}\}")
-REQUIRED = ["repo", "product", "owner", "language", "agent", "model"]
+REQUIRED = ["repo", "product", "owner", "language", "agent"]
+AGENTS = ("claude", "codex")
 PREFIX = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 
 
@@ -54,6 +55,47 @@ def bot_name(p, role):
     return f"{prefix}-{role}" if prefix else role
 
 
+def role_settings(p, roles):
+    """Resolve once, before touching the installed squad. Models belong to one CLI."""
+    for key in ("agents", "models", "fallback"):
+        if not isinstance(p.get(key, {}), dict):
+            fail(f"{key} must be a mapping")
+        for name in p.get(key, {}):
+            if name not in (AGENTS if key == "fallback" else roles):
+                fail(f"{key}: unknown name {name!r}")
+    agents = p.get("agents", {})
+    models = p.get("models", {})
+    for agent in [p["agent"], *agents.values()]:
+        if agent not in AGENTS:
+            fail(f"expected claude or codex, got {agent!r}")
+    for source, target in p.get("fallback", {}).items():
+        if target not in AGENTS or target == source:
+            fail(f"fallback: {source} must point to the other agent")
+
+    def validate_model(agent, model):
+        if not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]*", model):
+            fail(f"invalid model id {model!r}")
+        if (agent == "codex" and model.startswith("claude-")) or (agent == "claude" and model.startswith("gpt-")):
+            fail(f"{model!r} belongs to another agent; remove the model to use {agent}'s default")
+
+    if "model" in p:
+        validate_model(p["agent"], p["model"])
+    settings = {}
+    for role in roles:
+        agent = agents.get(role, p["agent"])
+        settings[role] = {"agent": agent}
+        if role in models:
+            validate_model(agent, models[role])
+            settings[role]["model"] = models[role]
+        elif agent == p["agent"] and "model" in p:
+            settings[role]["model"] = p["model"]
+    return settings
+
+
+def launch_flags(settings):
+    return " ".join(f"--{key} {value}" for key, value in settings.items())
+
+
 def variables(p, clone, squad_home, kit):
     paths = p.get("paths") or {}
     cmds = p.get("commands") or {}
@@ -69,7 +111,7 @@ def variables(p, clone, squad_home, kit):
         "language": p["language"],
         "timezone": p.get("timezone") or "UTC",
         "agent": p["agent"],
-        "model": p["model"],
+        "model": p.get("model", ""),
         "specs": paths.get("specs") or "specs/",
         "tests": paths.get("tests") or "tests/",
         "protected": ", ".join(f"`{x}`" for x in protected),
@@ -117,17 +159,29 @@ def main():
     clone = a.clone or str(a.project.resolve())
     v = variables(p, clone, str(a.out), a.kit)
 
+    roles = sorted(d.name for d in (here / "bots").iterdir() if d.is_dir())
+    settings = role_settings(p, roles)
     out = a.out
     if (out / "bots").exists():
         shutil.rmtree(out / "bots")
     (out / "bots").mkdir(parents=True, exist_ok=True)
 
-    common = fill((here / "bots" / "COMMON.md").read_text(), v, "COMMON.md")
-    roles = sorted(d.name for d in (here / "bots").iterdir() if d.is_dir())
-    for role in roles:
-        soul = fill((here / "bots" / role / "SOUL.md").read_text(), v, f"bots/{role}/SOUL.md")
+    common = (here / "bots" / "COMMON.md").read_text()
+    for role, setup in settings.items():
+        values = {**v, "model": "", **setup, "launch": launch_flags(setup)}
+        soul = (here / "bots" / role / "SOUL.md").read_text()
         if role != "foreman":
             soul = soul.rstrip() + "\n\n" + common
+        if role in ("spec", "tests", "dev"):
+            backup = p.get("fallback", {}).get(setup["agent"])
+            if backup:
+                soul += (
+                    f"\n**Worker quota**: only if Orca explicitly refuses to start the worker due to quota "
+                    f"and no worker started, retry once with `--agent {backup}` and no model flag. "
+                    "Keep the same task and restrictions. Never retry a running or partially completed "
+                    "task. If unsure or the retry fails, escalate to a human.\n"
+                )
+        soul = fill(soul, values, f"bots/{role}/SOUL.md")
         (out / "bots" / bot_name(p, role)).mkdir()
         (out / "bots" / bot_name(p, role) / "SOUL.md").write_text(soul)
 
@@ -139,6 +193,7 @@ def main():
                 for auto in data["automations"]:
                     if auto["bot"] not in roles:
                         fail(f"automations.yaml: unknown bot {auto['bot']!r}")
+                    auto.update(settings[auto["bot"]])
                     auto["bot"] = bot_name(p, auto["bot"])
                 header = "# Rendered by squad/render.py for " + p["repo"] + ". Edit the kit, not this file.\n"
                 text = header + yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=200)
@@ -152,7 +207,10 @@ def main():
     (out / "policy.yaml").write_text(policy_text)
     shutil.copyfile(project_file, out / "project.yaml")
 
-    print(f"Rendered {len(roles)} bots for {p['repo']} into {out} (bots write in {p['language']}, model {p['model']}, foreman: {v['foreman']}).")
+    required = {s["agent"] for s in settings.values()} | set(p.get("fallback", {}).values())
+    mode = "both" if len(required) == 2 else next(iter(required))
+    print(f"Server: SQUAD_AGENTS={mode}. Create {v['foreman']} with {launch_flags(settings['foreman'])}.")
+    print(f"Rendered {len(roles)} bots for {p['repo']} into {out} (bots write in {p['language']}, foreman: {v['foreman']}).")
 
 
 if __name__ == "__main__":

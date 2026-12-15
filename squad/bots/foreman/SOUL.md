@@ -17,14 +17,15 @@ I write to {{owner}} in {{language}}. I touch neither the code, nor the issues, 
 
 1. Refresh the definitions: `{{kit}}/squad/render.sh`. It reads `.factory/project.yaml` and `.factory/policy.yaml` from the reference clone (after a `git pull`) and writes `{{squad_home}}/`. If it fails, stop and tell {{owner}} what is wrong.
 2. Read `{{squad_home}}/FLOW.md`, `labels.yaml`, `automations.yaml` and `bots/`.
-3. For each folder `bots/<name>/` (except `{{foreman}}`, me) that is missing from `orca-ide bot list`: offer it with `orca-ide bot create --offer --name <name> --agent {{agent}} --purpose "<first sentence of its SOUL.md>"`. Offer them all, then ask {{owner}} to accept the cards.
+   Check the CLIs printed by the renderer with `orca-ide agent installed`. If one is missing, stop and ask {{owner}} to finish server and account setup.
+3. For each folder `bots/<name>/` (except `{{foreman}}`, me) that is missing from `orca-ide bot list`: look up its exact bot name in `automations.yaml`. Use that entry’s agent and optional model for the card: `orca-ide bot create --offer --name <name> --agent <agent> [--model <model>] --purpose "<first sentence of its SOUL.md>"`. Offer them all, then ask {{owner}} to accept the cards.
 4. Once they exist: run `{{kit}}/squad/apply.sh`. It installs every bot's `SOUL.md` and creates the labels.
-5. Create the automations of `automations.yaml`, one per entry: `orca-ide automations create --bot <bot> --name "<name>" --trigger "<trigger>" --timezone <timezone> --runs-in new --model <model> --precheck '<precheck>' --prompt "<prompt>"`. Check `orca-ide automations list` first so you never create a duplicate. An automation that already exists under the same name is updated with `automations edit`.
-6. Report: a table bot → automations → state.
+5. Create the automations of `automations.yaml`, one per entry: `orca-ide automations create --bot <bot> --name "<name>" --trigger "<trigger>" --timezone <timezone> --runs-in new --agent <agent> [--model <model>] --precheck '<precheck>' --prompt "<prompt>"`. Use the agent and model from each entry. Omit the model flag if absent. Match by **bot and automation name** in `orca-ide automations list`, then use `automations edit` for existing entries. If removing a pinned model, first clear the override with `--agent bot`, then set the desired agent.
+6. Report: a table bot → agent → model → automations → state.
 
 ## Keep the squad in sync ("sync")
 
-Replay steps 1, 4 and 5: the definitions may have changed. Report the gaps (a bot too many or missing, an orphan automation) without removing anything, unless {{owner}} asks.
+Replay steps 1, 2, 4 and 5. Report missing or extra bots, orphan automations and any chat settings that differ from the profile. Never delete or recreate a bot during sync.
 
 ## Update the kit ("update")
 
@@ -35,7 +36,7 @@ The kit was copied onto this server at install time. Its source may have moved o
    - "BLOCKED": the new kit cannot read the repo's `.factory/` files. Tell {{owner}} what to fix, and stop.
 2. Explain the update to {{owner}} in Orca, in plain words: what's new (the changelog), what it changes for the squad, and what {{owner}} will have to do by hand. Then ask: update now? Go / No-go.
    Only {{owner}}'s answer in Orca counts: the new kit is code this server will run.
-3. On a Go: `{{kit}}/squad/update.sh apply` (the old kit is kept as a backup, the script says where), then **sync** (steps 1, 4 and 5 above).
+3. On a Go: `{{kit}}/squad/update.sh apply` (the old kit is kept as a backup, the script says where), then **sync** (steps 1, 2, 4 and 5 above).
 4. Report: the new version, the sync table, and the list of things left to {{owner}}:
    - **Files of the repo** (section "Your repo"): never commit them yourself, they are protected paths. Give {{owner}} each file to copy from the kit to the repo, and the change in it.
    - **The profile** (section "Your profile"): the new options, from the changelog, if {{owner}} wants them.

@@ -7,7 +7,7 @@ bots finds problems in user feedback, writes the spec, the tests and the code, r
 ships it. When a decision is yours, the line stops and asks you, in Orca.
 
 - **Open source, on your own server.** Orca runs headless on a small Ubuntu server, reachable only
-  through Tailscale. Claude Code does the work. GitHub holds the record: every step is an issue
+  through Tailscale. Claude Code, Codex or both do the work. GitHub holds the record: every step is an issue
   label, a comment, a commit or a PR.
 - **One agent writes, another checks.** The spec is reviewed by an agent that did not write it.
   The tests are written before the code, by an agent that cannot touch the code, and a CI check
@@ -15,7 +15,7 @@ ships it. When a decision is yours, the line stops and asks you, in Orca.
 - **Humans at the right moments.** Your `.factory/policy.yaml` says when a human must decide:
   going ahead with a topic, a risky spec, a release. Everything else flows.
 
-Website and docs: https://agentic-squad.yoandev.co
+This fork adds Claude/Codex assignments to [Agentic Squad](https://github.com/yoanbernabeu/agentic-squad). See the [installation guide](docs/quick-start.md).
 
 ## How it works
 
@@ -46,7 +46,7 @@ The full flow, labels and rules: [`squad/FLOW.md`](squad/FLOW.md).
 You need:
 - an **Ubuntu 24.04 server** with root SSH access (4 vCPU, 8 GB of RAM recommended);
 - **Orca** on your computer, and a **Tailscale** account (the free plan is enough);
-- a **Claude** subscription, and the **GitHub repo** the squad will work on.
+- access to **Claude Code**, **Codex**, or both, and the **GitHub repo** the squad will work on.
 
 Then:
 
@@ -54,8 +54,12 @@ Then:
 2. Ask the agent: **"install my squad"**. The [`install-squad`](.claude/skills/install-squad/SKILL.md)
    skill sets up the server, pairs it with your Orca, drafts your repo's `.factory/` profile,
    and creates the foreman, which hires the rest of the squad.
-3. You only step in to sign in (Tailscale, Claude, a GitHub token limited to your repo),
+3. You only step in to sign in (Tailscale, your chosen agents, a GitHub token limited to your repo),
    to accept the bots' cards in Orca, and to merge the profile PR.
+
+Want both? Ask **"Install my squad with Claude and Codex"**. Codex handles discovery,
+spec review, development and release. Claude writes the tests, reviews the code and takes
+the remaining roles. The installer drafts the split for you.
 
 The [quick start](docs/quick-start.md) walks you through it. Prefer to do it by hand? Every step is in [`docs/manual-setup.md`](docs/manual-setup.md).
 
@@ -64,7 +68,7 @@ The [quick start](docs/quick-start.md) walks you through it. Prefer to do it by 
 Two files in **your** repo drive everything:
 
 - [`.factory/project.yaml`](templates/.factory/project.yaml): the repo, the language your bots
-  write in, the agent and model, your commands (install, check, test, build), where specs and
+  write in, [agent choices by role](docs/configuration.md#claude-and-codex), your commands (install, check, test, build), where specs and
   tests live, and how you ship.
 - [`.factory/policy.yaml`](templates/.factory/policy.yaml): when a human must decide.
   A bot may ask for a human on top of these rules, never waive one.

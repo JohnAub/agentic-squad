@@ -8,7 +8,8 @@
 #   TS_AUTHKEY=tskey-... bash bootstrap.sh             # or join the tailnet without the link
 #
 # Options (environment variables):
-#   SQUAD_MODEL   default model for every agent        (default: claude-opus-5-5)
+#   SQUAD_AGENTS  claude, codex or both               (default: claude)
+#   SQUAD_MODEL   default Claude model                (default: claude-opus-5-5)
 #   NODE_MAJOR    install this Node.js major version   (default: none)
 #   EXTRA_APT     extra apt packages for your stack    (default: none)
 #   TS_HOSTNAME   the server's name in your tailnet    (default: agentic-squad)
@@ -19,6 +20,11 @@ ORCA_SHA256_X64="c26a4e9a168b1d57b18cf6de91e39fe30b6225bca68c266c59e4e8e6e48e55a
 ORCA_SHA256_ARM64="81a13ab80d1de43b91ccc1bb713c7da0c431f8d058603a1eb78ebb6e870a23b2"
 ORCA_USER="orca"
 ORCA_PORT="6768"
+SQUAD_AGENTS="${SQUAD_AGENTS:-claude}"
+case "$SQUAD_AGENTS" in
+  claude|codex|both) ;;
+  *) echo "SQUAD_AGENTS must be claude, codex or both" >&2; exit 1 ;;
+esac
 SQUAD_MODEL="${SQUAD_MODEL:-claude-opus-5-5}"
 NODE_MAJOR="${NODE_MAJOR:-}"
 EXTRA_APT="${EXTRA_APT:-}"
@@ -96,15 +102,24 @@ if [ -f "$here/gh-login.sh" ]; then
   install -o "$ORCA_USER" -g "$ORCA_USER" -m 0755 "$here/gh-login.sh" "/home/$ORCA_USER/gh-login.sh"
 fi
 
-# --- 6. Claude Code, for the orca user ---------------------------------------
-if ! as_orca 'command -v claude' >/dev/null 2>&1; then
-  log "Claude Code"
-  as_orca 'curl -fsSL https://claude.ai/install.sh | bash' >/dev/null
+# --- 6. Agent CLIs, for the orca user ----------------------------------------
+if [ "$SQUAD_AGENTS" != codex ]; then
+  if ! as_orca 'command -v claude' >/dev/null 2>&1; then
+    log "Claude Code"
+    as_orca 'set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash' >/dev/null
+  fi
+  # Default Claude model, merged into settings.json (Orca writes its hooks there too).
+  # Plain `sudo -u ... bash -c` keeps the nested quotes intact.
+  sudo -u "$ORCA_USER" -H env SQUAD_MODEL="$SQUAD_MODEL" bash -c \
+    'mkdir -p "$HOME/.claude"; f="$HOME/.claude/settings.json"; [ -f "$f" ] || echo "{}" > "$f"; tmp=$(mktemp) && jq --arg m "$SQUAD_MODEL" ".model = \$m" "$f" > "$tmp" && mv "$tmp" "$f"'
 fi
-# Default model for every bot and worker, merged into settings.json (Orca writes its hooks there too).
-# Plain `sudo -u ... bash -c` keeps the nested quotes intact.
-sudo -u "$ORCA_USER" -H env SQUAD_MODEL="$SQUAD_MODEL" bash -c \
-  'mkdir -p "$HOME/.claude"; f="$HOME/.claude/settings.json"; [ -f "$f" ] || echo "{}" > "$f"; tmp=$(mktemp) && jq --arg m "$SQUAD_MODEL" ".model = \$m" "$f" > "$tmp" && mv "$tmp" "$f"'
+if [ "$SQUAD_AGENTS" != claude ]; then
+  if ! as_orca 'command -v codex' >/dev/null 2>&1; then
+    log "Codex CLI"
+    as_orca 'set -o pipefail; curl -fsSL https://chatgpt.com/codex/install.sh | sh'
+  fi
+  as_orca 'codex --version'
+fi
 
 # --- 7. Tailscale ------------------------------------------------------------
 if ! command -v tailscale >/dev/null; then
@@ -136,7 +151,8 @@ as_orca 'orca-ide serve service status; orca-ide status' || true
 log "Done"
 cat <<MSG
 Server ready on $ts_ip. Still to do, as the $ORCA_USER user (the install-squad skill walks you through it):
-  - Claude account:  sudo -iu $ORCA_USER orca-ide account add --agent claude, then account select
+  - Agent accounts ($SQUAD_AGENTS): for each selected CLI (claude or codex), run
+    sudo -iu $ORCA_USER orca-ide account add --agent <cli>, then account select
   - GitHub token:    sudo -iu $ORCA_USER bash ~/gh-login.sh <owner/repo>
   - Pair your Orca:  sudo -iu $ORCA_USER orca-ide pair --address $ts_ip
 MSG

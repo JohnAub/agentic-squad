@@ -23,7 +23,9 @@ bots' instructions again from the kit and your files, and updates the automation
 | `timezone` | For the automation schedules. |
 | `bot_prefix` | Optional. Several squads on one server? With `shop`, the bots are `shop-foreman`, `shop-po`, `shop-dev`… |
 | `large_diff_lines` | Optional, 1000 by default. A PR whose diff is bigger than this, generated files and lockfiles aside, waits for your decision before release. |
-| `agent`, `model` | The agent CLI and the model every bot and worker runs. |
+| `agent`, `model` | Default CLI (`claude` or `codex`) and optional model for that CLI. |
+| `agents`, `models` | Optional overrides by role, without the bot prefix. |
+| `fallback` | Optional backup CLI when a worker cannot start due to quota. |
 | `paths.specs`, `paths.tests` | Where specs and tests live. Each has one owner: only the spec bot writes specs, only the tests bot writes tests. |
 | `paths.protected` | Paths no bot ever edits. The CI workflows and `.factory/` itself are protected by default. |
 | `commands` | `install`, `check`, `test`, `build`, run from the repo root. `test` is required; leave the others empty if you have none. |
@@ -31,6 +33,31 @@ bots' instructions again from the kit and your files, and updates the automation
 | `toolchain.node` | Installs this Node.js major version on the server. |
 | `release` | The release branch, the merge method, what a release deploys and the URL to check after it. |
 | `support_label` | The label of user feedback issues, triaged by the discovery bot. |
+
+## Claude and Codex
+
+Keep the existing profile for Claude. For Codex alone, set `agent: codex` and remove the
+Claude `model` line. To use both, the installer proposes this split:
+
+```yaml
+agent: claude
+agents: {discovery: codex, spec-review: codex, dev: codex, release: codex}
+```
+
+All other roles stay on Claude. Each worker follows its role. The default `model` only
+applies to the default CLI. The other CLI picks its own model unless you pin one with
+`models`, for example `models: {gatekeeper: claude-sonnet-5-5}`.
+
+The renderer prints the server setting (`SQUAD_AGENTS=claude`, `codex` or `both`) and the
+foreman's launch settings. When adding a CLI, rerun [setup steps 3 and 5](manual-setup.md)
+for it before syncing. Sync updates scheduled runs and worker instructions. Existing Orca
+chats, including the foreman, keep their settings until you change them in Orca.
+
+**Optional quota retry.** With `fallback: {codex: claude, claude: codex}`, the spec, tests
+and dev bots may retry a worker once on the other CLI's default model if Orca reports a
+quota refusal before launch. This sends the task to the other provider. It does not restart
+a bot, replay a partial task or switch a running session. Omit this option to keep each task
+on its assigned provider.
 
 ## The policy
 
