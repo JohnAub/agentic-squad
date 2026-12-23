@@ -15,6 +15,7 @@ labels:
   - { name: "factory:ready-to-release",  color: "006b75", description: "Ready to merge, tag and publish" }
   - { name: "factory:released",          color: "0e8a16", description: "Shipped" }
   # Human in the loop
+  - { name: "factory:refused", color: "cccccc", description: "Refused by the owner" }
   - { name: "factory:needs-human",       color: "b60205", description: "A human must decide (see the last comment)" }
   - { name: "human:go",                  color: "0e8a16", description: "Human decision: go on" }
   - { name: "human:no-go",               color: "b60205", description: "Human decision: stop" }

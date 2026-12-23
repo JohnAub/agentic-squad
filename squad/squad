@@ -1,12 +1,52 @@
 #!/usr/bin/env python3
 """Gestion locale des projets du Foreman."""
 import argparse
+import json
+from pathlib import Path
 import os
 import sys
 sys.dont_write_bytecode = True
 
 import projects as reg
-from ports import read
+from ports import Ports, read
+from team import JOBS, routed, queue
+from flow import Flow
+from storage import require
+
+
+def run(args, state):
+    job = "technical" if args.action == "result" else args.job
+    p = state["plan"]
+    require(args.id == p["product_id"], "produit incorrect")
+    port = Ports(p, JOBS[job][0])
+    home = routed(port, state, job)
+    if args.action == "result":
+        ticket = Flow(port, state, args.issue)
+        return ticket.locked(ticket.result, json.load(sys.stdin))
+    issue = next((i for i in queue(port, p, job) if not args.issue or args.issue == i["number"]), None)
+    if not issue:
+        sys.exit(3)
+    if args.check:
+        return issue["number"]
+    ticket = Flow(port, state, issue["number"])
+    if job == "technical":
+        return ticket.locked(ticket.dispatch)
+    if job == "decision":
+        return ticket.locked(ticket.decide)
+    if args.submit:
+        method = {"qualification": ticket.qualify, "checkpoint": ticket.gate, "publication": ticket.release,
+                  "discovery": ticket.discover}[job]
+        require(args.issue, "--issue requis")
+        return ticket.locked(method, sys.stdin.read())
+    project = ticket.project
+    role = "discovery" if job == "discovery" else JOBS[job][0]
+    name = (project.get("bot_prefix") + "-" if project.get("bot_prefix") else "") + role
+    return dict(issue=issue, repo=p["repo"], clone=p["clone"], policy=(home/"policy.yaml").read_text(),
+                flow=(home/"FLOW.md").read_text(), memory=str(home.parent/"memory"),
+                guide=(home/"bots"/name/"SOUL.md").read_text().split("## Rules shared")[0],
+                instruction="Référence métier seulement. Aucun effet direct. Reprendre cette commande avec "
+                "--issue NUM --submit et fournir sur stdin le brief, le bilan de policy, les notes ou "
+                "pour discovery un JSON {title,body} ou {reason} si non confirmé.")
 
 
 def main():
@@ -14,7 +54,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("list")
-    for action in ("init", "adopt", "plan", "apply", "resume", "sync"):
+    for action in ("init", "adopt", "plan", "apply", "resume", "sync", "run", "result"):
         cmd = commands.add_parser(action)
         cmd.add_argument("id", type=reg.slug)
         if action in ("init", "adopt"):
@@ -27,11 +67,20 @@ def main():
             cmd.add_argument("--visibility", choices=("private", "public", "internal"), default="private")
             cmd.add_argument("--profile", choices=("classic", "hybrid"), default="classic")
             cmd.add_argument("--publish", action="store_true")
+        if action == "run":
+            cmd.add_argument("job", choices=JOBS)
+            cmd.add_argument("--check", action="store_true")
+            cmd.add_argument("--submit", action="store_true")
+            cmd.add_argument("--issue", type=int)
+        if action == "result":
+            cmd.add_argument("issue", type=int)
         if action == "apply":
             cmd.add_argument("--go", required=True)
     args = parser.parse_args()
     root, _ = reg.roots()
-    if args.action == "list":
+    if args.action in ("run", "result"):
+        print(json.dumps(run(args, read(root/args.id/"state.json")), ensure_ascii=False))
+    elif args.action == "list":
         for path in root.glob("*/state.json"):
             state = read(path)
             print(path.parent.name, state["plan"]["repo"], state["plan"]["profile"], state["phase"])
