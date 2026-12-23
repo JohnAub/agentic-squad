@@ -8,11 +8,17 @@ BOTS="${ORCA_BOTS_DIR:-$HOME/.orca/bots}"
 [ -d "$OUT/bots" ] || { echo "apply.sh: nothing rendered in $OUT, run render.sh first" >&2; exit 1; }
 repo="$(python3 -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))["repo"])' "$OUT/project.yaml")"
 
+export SQUAD_HOME="$OUT" PYTHONDONTWRITEBYTECODE=1
+python3 "$(dirname "$0")/reference.py" "$(cat "$OUT/clone")" verify
 missing=()
 for dir in "$OUT"/bots/*/; do
   name="$(basename "$dir")"
   if [ -d "$BOTS/$name" ]; then
-    cp "$dir/SOUL.md" "$BOTS/$name/SOUL.md"
+    dest="$BOTS/$name"
+    [[ "$(realpath "$dest")" == "$dest" && ! -L "$dest/SOUL.md" ]] || exit 1
+    [[ ! -e "$dest/.squad-owner" || "$(cat "$dest/.squad-owner")" == "$repo" ]] || exit 1
+    echo "$repo" > "$dest/.squad-owner"
+    install -m 600 "$dir/SOUL.md" "$dest/SOUL.md"
     echo "✅ SOUL installed: $name"
   else
     missing+=("$name")

@@ -7,7 +7,7 @@ import yaml
 
 kit = Path(__file__).resolve().parents[1]
 project = Path(sys.argv[1]) / "agents"
-out = project / "out"
+out = project.with_name("agents-out")
 profile = project / ".factory/project.yaml"
 profile.parent.mkdir(parents=True)
 template = (kit / "templates/.factory/project.yaml").read_text()

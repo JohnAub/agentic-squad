@@ -2,3 +2,4 @@
 .rendered/
 *.tgz
 .env
+__pycache__/

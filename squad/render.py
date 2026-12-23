@@ -18,6 +18,8 @@ import pathlib
 import re
 import shutil
 import sys
+import tempfile
+from storage import clean, require, exchange, lock, separate
 
 import yaml
 
@@ -46,6 +48,20 @@ def load_project(path):
     lines = data.get("large_diff_lines", 1000)
     if isinstance(lines, bool) or not isinstance(lines, int) or lines < 1:
         fail(f"{path}: large_diff_lines must be a positive whole number, got {lines!r}")
+    paths = data.get("paths", {})
+    protected = paths.get("protected", [".github/", ".factory/"])
+    require(isinstance(protected, list) and {".github/", ".factory/"} <= set(protected),
+            "keep .github/ and .factory/ protected")
+    lanes = [paths.get(k, k + "/") for k in ("tests", "specs")]
+    for path in lanes + protected:
+        require(re.fullmatch(r"[a-zA-Z0-9._/-]+", path) and
+                not path.startswith("/") and not set(path.rstrip("/").split("/")) & {"", ".", "..", ".git"},
+                "unsafe lane")
+    require(all(x.endswith("/") for x in lanes), "lanes must end in /")
+    separate(*(pathlib.Path(x) for x in lanes + protected))
+    require(re.fullmatch(r"[a-zA-Z0-9_-]+", data.get("support_label", "support")), "unsafe label")
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]*", data.get("release", {}).get("branch", "main")),
+            "unsafe branch")
     return data
 
 
@@ -154,6 +170,27 @@ def main():
     ap.add_argument("--clone", help="clone path, as the bots will see it (default: --project)")
     a = ap.parse_args()
 
+    a.out = clean(a.out)
+    project = clean(a.project)
+    separate(a.out, project, here.parent)
+    for name in ("policy.yaml", "project.yaml"):
+        clean(project / ".factory" / name)
+    with lock(a.out.with_name("." + a.out.name + ".lock")):
+        with tempfile.TemporaryDirectory(dir=a.out.parent) as tmp:
+            stage = pathlib.Path(tmp) / "render"
+            if a.out.exists():
+                require(not any(x.is_symlink() for x in a.out.rglob("*")), "symlink in state")
+                require(not any(a.out.iterdir()) or (a.out / "project.yaml").is_file()
+                        or {x.name for x in a.out.iterdir()} == {"clone"}, "unmanaged output")
+                if (a.out / "project.yaml").exists():
+                    require(load_project(a.out / "project.yaml")["repo"] ==
+                            load_project(project / ".factory/project.yaml")["repo"], "state collision")
+                shutil.copytree(a.out, stage)
+            render(a, here, stage)
+            exchange(stage, a.out)
+
+
+def render(a, here, out):
     project_file = a.project / ".factory" / "project.yaml"
     p = load_project(project_file)
     clone = a.clone or str(a.project.resolve())
@@ -161,7 +198,8 @@ def main():
 
     roles = sorted(d.name for d in (here / "bots").iterdir() if d.is_dir())
     settings = role_settings(p, roles)
-    out = a.out
+    (out).mkdir(parents=True, exist_ok=True)
+    (out / "clone").write_text(clone + "\n")
     if (out / "bots").exists():
         shutil.rmtree(out / "bots")
     (out / "bots").mkdir(parents=True, exist_ok=True)
@@ -210,7 +248,7 @@ def main():
     required = {s["agent"] for s in settings.values()} | set(p.get("fallback", {}).values())
     mode = "both" if len(required) == 2 else next(iter(required))
     print(f"Server: SQUAD_AGENTS={mode}. Create {v['foreman']} with {launch_flags(settings['foreman'])}.")
-    print(f"Rendered {len(roles)} bots for {p['repo']} into {out} (bots write in {p['language']}, foreman: {v['foreman']}).")
+    print(f"Rendered {len(roles)} bots for {p['repo']} into {a.out} (bots write in {p['language']}, foreman: {v['foreman']}).")
 
 
 if __name__ == "__main__":
