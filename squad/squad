@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Gestion locale des projets du Foreman."""
+import argparse
+import os
+import sys
+sys.dont_write_bytecode = True
+
+import projects as reg
+from ports import read
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("list")
+    for action in ("init", "adopt", "plan", "apply", "resume", "sync"):
+        cmd = commands.add_parser(action)
+        cmd.add_argument("id", type=reg.slug)
+        if action in ("init", "adopt"):
+            cmd.add_argument("repo")
+            cmd.add_argument("--owner", action="append", required=True)
+            cmd.add_argument("--scope", required=True)
+            cmd.add_argument("--branch", default="main")
+            cmd.add_argument("--test")
+            cmd.add_argument("--ci", default="tests")
+            cmd.add_argument("--visibility", choices=("private", "public", "internal"), default="private")
+            cmd.add_argument("--profile", choices=("classic", "hybrid"), default="classic")
+            cmd.add_argument("--publish", action="store_true")
+        if action == "apply":
+            cmd.add_argument("--go", required=True)
+    args = parser.parse_args()
+    root, _ = reg.roots()
+    if args.action == "list":
+        for path in root.glob("*/state.json"):
+            state = read(path)
+            print(path.parent.name, state["plan"]["repo"], state["plan"]["profile"], state["phase"])
+    elif args.action in ("init", "adopt"):
+        reg.show(reg.plan(reg.prepare(args)))
+    elif args.action == "plan":
+        reg.show(read(root/args.id/"plan.json"))
+    else:
+        print(reg.apply(args.id, getattr(args, "go", None)))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        sys.exit(f"Arrêt: {error}")

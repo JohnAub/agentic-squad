@@ -5,6 +5,10 @@ description: Set up an agentic squad end to end from this kit - an Ubuntu server
 
 # Install a squad
 
+## Registre multiprojet sur serveur déjà prêt
+
+Pour créer ou adopter un produit via le registre, suivre docs/hybrid.md et les commandes squad/squad init ou adopt. Présenter le plan, son empreinte et les droits en français. Appliquer uniquement le Go correspondant, attendre les cartes et la fusion humaine de la PR de configuration. Ne jamais enchaîner sur le bootstrap ou les étapes historiques ci-dessous pour ce parcours.
+
 You are running inside Orca, on the user's computer, in a clone of the agentic-squad kit.
 You set the squad up **with** the user: you run every scripted step, and you stop for the
 steps only they can do (a login in a browser, a token, a click in Orca). Follow the steps in
@@ -132,9 +136,9 @@ Ship the kit as committed (no local junk), clone the repo, register it in Orca a
 
 ```sh
 git archive --format=tar HEAD | ssh -p <port> <user@host> \
-  'rm -rf /home/orca/agentic-squad && mkdir -p /home/orca/agentic-squad && tar -x -C /home/orca/agentic-squad && chown -R orca:orca /home/orca/agentic-squad'
-ssh -p <port> <user@host> "sudo -iu orca bash -lc 'mkdir -p ~/projects && { [ -d ~/projects/<repo-name> ] || git clone https://github.com/<repo>.git ~/projects/<repo-name>; } && orca-ide repo add --path ~/projects/<repo-name>'"
-ssh -p <port> <user@host> "sudo -iu orca /home/orca/agentic-squad/squad/render.sh /home/orca/projects/<repo-name>"
+  'mkdir /home/orca/agentic-squad && tar -x -C /home/orca/agentic-squad && chown -R orca:orca /home/orca/agentic-squad'
+ssh -p <port> <user@host> "sudo -iu orca bash -lc 'mkdir -p ~/projects/<owner> && { [ -d ~/projects/<repo> ] || git clone https://github.com/<repo>.git ~/projects/<repo>; } && orca-ide repo add --path ~/projects/<repo>'"
+ssh -p <port> <user@host> "sudo -iu orca env SQUAD_HOME=/home/orca/.squad /home/orca/agentic-squad/squad/render.sh /home/orca/projects/<repo>"
 ```
 
 The last command must print "Rendered 10 bots…" and the foreman's name: `foreman`, or
@@ -145,7 +149,7 @@ the default branch yet: go back to step 2.
 
 1. Ask the user to create the first bot in Orca: **Bots → + → New bot**, named exactly as the foreman's name from step 6,
    computer **`<name>`** (the server, not this computer), agent and optional model printed by the renderer → Create.
-2. Install its instructions: `ssh ... "sudo -iu orca /home/orca/agentic-squad/squad/apply.sh"`.
+2. Install its instructions: `ssh ... "sudo -iu orca env SQUAD_HOME=/home/orca/.squad /home/orca/agentic-squad/squad/apply.sh"`.
    It installs the foreman's SOUL and creates the labels. It ends with "bots to create first:"
    and exit code 2: that is expected, the foreman creates them next.
 3. Hand over:

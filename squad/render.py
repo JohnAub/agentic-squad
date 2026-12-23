@@ -166,6 +166,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--project", required=True, type=pathlib.Path, help="clone of the target repo")
     ap.add_argument("--out", required=True, type=pathlib.Path)
+    ap.add_argument("--home", help="final state path during preview")
     ap.add_argument("--kit", default=str(here.parent), help="kit path, as the bots will see it")
     ap.add_argument("--clone", help="clone path, as the bots will see it (default: --project)")
     a = ap.parse_args()
@@ -194,7 +195,7 @@ def render(a, here, out):
     project_file = a.project / ".factory" / "project.yaml"
     p = load_project(project_file)
     clone = a.clone or str(a.project.resolve())
-    v = variables(p, clone, str(a.out), a.kit)
+    v = variables(p, clone, a.home or str(a.out), a.kit)
 
     roles = sorted(d.name for d in (here / "bots").iterdir() if d.is_dir())
     settings = role_settings(p, roles)
