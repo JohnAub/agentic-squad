@@ -15,8 +15,6 @@ import time
 from storage import clean, exchange, lock, require, save, separate
 
 kit = Path(__file__).resolve().parents[1]
-state = clean(os.environ["SQUAD_HOME"])
-receipt = state / "update.json"
 source = os.getenv("KIT_SOURCE", "JohnAub/agentic-squad")
 local = os.getenv("KIT_FROM", "")
 
@@ -94,7 +92,10 @@ def update(args, tmp):
         if local:
             validate(stage, tmp)
         frozen = kit.with_name(kit.name + ".candidate-" + token)
-        exchange(stage, frozen)
+        if frozen.exists():
+            require(frozen.is_dir() and digest(frozen) == token, "candidate collision")
+        else:
+            exchange(stage, frozen)
         save(receipt, dict(old=digest(kit), new=token, source=local or source))
         print("UPDATE AVAILABLE. Go: update.sh apply", token)
         return
@@ -104,7 +105,6 @@ def update(args, tmp):
     require((args.digest == token or (local and not args.digest)) and digest(kit) == plan["old"]
             and plan["source"] == (local or source), "stale or absent Go")
     if local and digest(clean(local)) != token:
-        validate(clean(local), tmp)
         raise ValueError("changed local source")
     frozen = clean(kit.with_name(kit.name + ".candidate-" + token))
     require(digest(frozen) == token, "candidate changed")
@@ -120,6 +120,8 @@ def update(args, tmp):
 
 
 if __name__ == "__main__":
+    state = clean(os.environ["SQUAD_HOME"])
+    receipt = state / "update.json"
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["check", "apply", "rollback"], nargs="?", default="check")
     parser.add_argument("digest", nargs="?")

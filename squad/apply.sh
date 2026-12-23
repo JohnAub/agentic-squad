@@ -3,7 +3,11 @@
 # Bots that don't exist yet are listed: the foreman offers them, the owner accepts the cards.
 # Run on the server, as orca, after render.sh. Idempotent.
 set -euo pipefail
+if [[ -n "${SQUAD_REGISTRY:-}" ]]; then
+  : "${SQUAD_HOME:?explicit project home required}"
+fi
 OUT="${SQUAD_HOME:-$HOME/.squad}"
+[[ ! -f "$OUT/../state.json" ]] || { echo "Use squad sync for a registered product" >&2; exit 1; }
 BOTS="${ORCA_BOTS_DIR:-$HOME/.orca/bots}"
 [ -d "$OUT/bots" ] || { echo "apply.sh: nothing rendered in $OUT, run render.sh first" >&2; exit 1; }
 repo="$(python3 -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))["repo"])' "$OUT/project.yaml")"
@@ -15,7 +19,7 @@ for dir in "$OUT"/bots/*/; do
   name="$(basename "$dir")"
   if [ -d "$BOTS/$name" ]; then
     dest="$BOTS/$name"
-    [[ "$(realpath "$dest")" == "$dest" && ! -L "$dest/SOUL.md" ]] || exit 1
+    [[ "$(realpath "$dest")" == "$dest" && ! -L "$dest/SOUL.md" && ! -L "$dest/.squad-owner" ]] || exit 1
     [[ ! -e "$dest/.squad-owner" || "$(cat "$dest/.squad-owner")" == "$repo" ]] || exit 1
     echo "$repo" > "$dest/.squad-owner"
     install -m 600 "$dir/SOUL.md" "$dest/SOUL.md"

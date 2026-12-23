@@ -17,6 +17,8 @@ ships it. When a decision is yours, the line stops and asks you, in Orca.
 
 This fork adds Claude/Codex assignments to [Agentic Squad](https://github.com/yoanbernabeu/agentic-squad). See the [installation guide](docs/quick-start.md).
 
+[Guide multiprojet en français](docs/hybrid.md) · Classic par défaut, Hybrid sur demande.
+
 ## How it works
 
 Ten bots, one label each. A bot wakes up when an issue carries its label, does its part, and

@@ -60,6 +60,8 @@ def load_project(path):
     require(all(x.endswith("/") for x in lanes), "lanes must end in /")
     separate(*(pathlib.Path(x) for x in lanes + protected))
     require(re.fullmatch(r"[a-zA-Z0-9_-]+", data.get("support_label", "support")), "unsafe label")
+    require(re.fullmatch(r"[a-zA-Z0-9_+/-]+", data.get("timezone", "UTC")), "unsafe timezone")
+    require(data.get("release", {}).get("merge", "rebase") in ("merge","rebase","squash"), "unsupported merge")
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]*", data.get("release", {}).get("branch", "main")),
             "unsafe branch")
     return data
@@ -174,6 +176,8 @@ def main():
     a.out = clean(a.out)
     project = clean(a.project)
     separate(a.out, project, here.parent)
+    if a.clone:
+        separate(clean(a.clone), clean(a.kit), clean(a.home or a.out))
     for name in ("policy.yaml", "project.yaml"):
         clean(project / ".factory" / name)
     with lock(a.out.with_name("." + a.out.name + ".lock")):
@@ -199,7 +203,7 @@ def render(a, here, out):
 
     roles = sorted(d.name for d in (here / "bots").iterdir() if d.is_dir())
     settings = role_settings(p, roles)
-    (out).mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
     (out / "clone").write_text(clone + "\n")
     if (out / "bots").exists():
         shutil.rmtree(out / "bots")
@@ -242,7 +246,7 @@ def render(a, here, out):
     if not policy.exists():
         policy = here.parent / "templates" / ".factory" / "policy.yaml"
     policy_text = fill(policy.read_text(), v, "policy.yaml")
-    yaml.safe_load(policy_text)  # must still parse once filled
+    require(isinstance(yaml.safe_load(policy_text), dict), "invalid policy")
     (out / "policy.yaml").write_text(policy_text)
     shutil.copyfile(project_file, out / "project.yaml")
 

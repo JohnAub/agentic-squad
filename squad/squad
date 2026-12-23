@@ -2,7 +2,6 @@
 """Gestion locale des projets du Foreman."""
 import argparse
 import json
-from pathlib import Path
 import os
 import sys
 sys.dont_write_bytecode = True
@@ -20,10 +19,25 @@ def run(args, state):
     require(args.id == p["product_id"], "produit incorrect")
     port = Ports(p, JOBS[job][0])
     home = routed(port, state, job)
+    if args.action == "resume":
+        ticket = Flow(port, state, args.issue)
+        if job == "publication":
+            return ticket.locked(ticket.release, sys.stdin.read() if not sys.stdin.isatty() else "")
+        return ticket.locked(ticket.resume)
     if args.action == "result":
         ticket = Flow(port, state, args.issue)
         return ticket.locked(ticket.result, json.load(sys.stdin))
-    issue = next((i for i in queue(port, p, job) if not args.issue or args.issue == i["number"]), None)
+
+    def available(issue):
+        if args.issue and args.issue != issue["number"]:
+            return False
+        if job == "decision":
+            ticket = Flow(port, state, issue["number"])
+            waiting = (read(ticket.path) or {}).get("waiting")
+            return waiting and any(v["content"] in ("+1", "-1") and v["user"]["login"] in p["owners"]
+                                   for v in port.pages(f"/issues/comments/{waiting['id']}/reactions"))
+        return True
+    issue = next((i for i in queue(port, p, job) if available(i)), None)
     if not issue:
         sys.exit(3)
     if args.check:
@@ -54,7 +68,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("list")
-    for action in ("init", "adopt", "plan", "apply", "resume", "sync", "run", "result"):
+    for action in ("init", "adopt", "plan", "apply", "resume", "sync", "run", "result", "doctor", "migrate", "rollback"):
         cmd = commands.add_parser(action)
         cmd.add_argument("id", type=reg.slug)
         if action in ("init", "adopt"):
@@ -72,13 +86,25 @@ def main():
             cmd.add_argument("--check", action="store_true")
             cmd.add_argument("--submit", action="store_true")
             cmd.add_argument("--issue", type=int)
+        if action == "resume":
+            cmd.add_argument("--issue", type=int)
+            cmd.add_argument("--job", choices=("technical", "publication"), default="technical")
         if action == "result":
             cmd.add_argument("issue", type=int)
+        if action == "sync":
+            cmd.add_argument("--replan", action="store_true")
+            cmd.add_argument("--publication", choices=("on", "off"))
+        if action in ("migrate", "rollback", "sync"):
+            cmd.add_argument("--go")
         if action == "apply":
             cmd.add_argument("--go", required=True)
     args = parser.parse_args()
     root, _ = reg.roots()
-    if args.action in ("run", "result"):
+    if (args.action == "sync" and (args.replan or args.publication)) or args.action in ("doctor", "migrate", "rollback") or (
+            args.action == "resume" and (read(root/args.id/"state.json") or {}).get("phase") == "switching"):
+        from operations import operate
+        print(json.dumps(operate(args), ensure_ascii=False))
+    elif args.action in ("run", "result") or (args.action == "resume" and args.issue):
         print(json.dumps(run(args, read(root/args.id/"state.json")), ensure_ascii=False))
     elif args.action == "list":
         for path in root.glob("*/state.json"):

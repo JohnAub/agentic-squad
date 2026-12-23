@@ -20,8 +20,16 @@ class Ports:
     def __init__(self, p, actor):
         self.repo = p["repo"]
         grant = clean(os.environ["SQUAD_GRANT"])
+        require(not grant.is_relative_to(Path(p["clone"])) and
+                not grant.is_relative_to(Path(p["home"]).parents[1]) and
+                not any((d/".git").exists() for d in grant.parents), "secret dans un dépôt ou le registre")
         require(grant.is_file() and not grant.stat().st_mode & 0o077, "droits du grant")
         auth = read(grant)
+        if actor != "foreman":
+            expected = Path("/run/squad")/p["product_id"]/(actor+".json")
+            require(grant == expected, "mauvaise référence du grant")
+            for sibling in grant.parent.glob("*.json"):
+                require(sibling == grant or not os.access(sibling, os.R_OK), "plusieurs rôles accessibles")
         for key in ("repo", "server", "scope", "product_id"):
             require(auth[key] == p[key], f"grant hors périmètre {key}")
         require(auth["actor"] == actor and auth["token"] and auth["isolated"] is True,

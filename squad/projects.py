@@ -28,7 +28,7 @@ class Greeting(unittest.TestCase):
         self.assertEqual(greet("Ada"), "Bonjour Ada")
 """,
     ".github/workflows/test.yml": """name: tests
-on: [push, pull_request]
+on: [pull_request]
 permissions: {contents: read}
 jobs:
   tests:
@@ -113,6 +113,7 @@ def plan(p, port=None):
     files = {str(f.relative_to(KIT/"templates")): f.read_text()
              for f in (KIT/"templates").rglob("*") if f.is_file()}
     if p["mode"] == "init":
+        require(p["ci"] == "tests", "CI initiale tests")
         files.update(START)
         p["test"] = "python3 -m unittest discover -s tests -v"
     profile = ".factory/project.yaml"
@@ -147,6 +148,9 @@ def plan(p, port=None):
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)/"preview"
         render(p, out)
+        from team import layout
+        souls, p["jobs"] = layout(p, out)
+        p["bots"] = {name: settings for name, (_, settings) in souls.items()}
         p["labels"] = yaml.safe_load((out/"labels.yaml").read_text())["labels"]
     save(directory/"plan.json", p)
     return p
@@ -245,6 +249,7 @@ def apply(pid, go, port=None):
         require(p["product_id"] == pid and p["kit"] == version() and
                 Path(p["home"]) == directory/"render" and clean(p["clone"]) == clones/p["repo"], "plan invalide")
         require(go == fingerprint(p) or (state and go is None), "Go absent ou périmé")
+        require(not state or (state["phase"] != "switching" and state["go"] == fingerprint(p)), "état non approuvé")
         port = port or Ports(p, "foreman")
         if not state:
             require(not Path(p["clone"]).exists(), "clone occupé")
@@ -259,6 +264,10 @@ def apply(pid, go, port=None):
         if not state.get("repoId") and not configure(port, state):
             return state["phase"]
         target(port, state)
+        for name in (".factory/project.yaml", ".factory/policy.yaml", ".github/workflows/factory-guard.yml"):
+            blob = port.api("/contents/" + name + "?ref=" + p["branch"])
+            require(base64.b64decode(blob["content"]).decode() == p["config"][name],
+                    "configuration distante modifiée")
         render(p, Path(p["home"]))
         labels = {x["name"] for x in port.pages("/labels")}
         for label in p["labels"]:

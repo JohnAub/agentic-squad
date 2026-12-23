@@ -1,5 +1,5 @@
 """Human checkpoints use authenticated reactions on an immutable challenge."""
-from pathlib import Path
+import time
 import re
 import secrets
 
@@ -11,13 +11,12 @@ from storage import lock, require, save
 
 class Flow(Ticket):
     def subject(self):
-        return dict(repo=self.state["github_id"], issue=self.n, pr=self.t.get("pr"),
+        base = self.pull()["base"]["sha"] if self.t.get("pr") else self.api("/commits/" + self.p["branch"])["sha"]
+        return dict(repo=self.state["github_id"], issue=self.n, pr=self.t.get("pr"), base=base,
                     sha=self.t.get("sha"), topic=fingerprint([self.issue_data[k] for k in ("title", "body")]),
                     policy=fingerprint((self.home/"policy.yaml").read_text()))
 
     def request(self, rule, nxt, detail):
-        if self.t.get("pr"):
-            self.pull()
         subject = self.subject()
         nonce = self.t.get("challenge", secrets.token_hex(16))
         self.store(challenge=nonce)
@@ -29,11 +28,12 @@ class Flow(Ticket):
         if not comment:
             comment = self.api(path, "POST", {"body": text})
         self.store(waiting=dict(subject=subject, rule=rule, next=nxt, id=comment["id"], text=text,
+                                expires=time.time() + 7 * 86400,
                                 created=comment["created_at"]))
         return self.transition("needs-human", "Décision attendue sur " + comment["html_url"])
 
     def proof(self, req):
-        require(req["subject"] == self.subject(), "décision périmée")
+        require(time.time() < req["expires"] and req["subject"] == self.subject(), "décision périmée")
         path = f"/issues/comments/{req['id']}"
         comment = self.api(path)
         require(comment["body"] == req["text"] and comment["updated_at"] == req["created"] and
@@ -95,7 +95,7 @@ class Flow(Ticket):
             evidence = self.t["release_go"]
             if not pr["merged"]:
                 require(self.proof(evidence["request"]) == evidence["vote"], "Go révoqué")
-                require(pr["mergeable"] and pr["state"] == "open" and notes.strip(), "PR non publiable")
+                require(pr["mergeable"] and pr["state"] == "open" and (notes.strip() or self.t.get("notes")), "PR non publiable")
                 if pr["draft"]:
                     self.port.gh("pr", "ready", str(pr["number"]), "-R", self.p["repo"])
                 pr = self.pull()
@@ -109,9 +109,10 @@ class Flow(Ticket):
                     minor = any(re.match(r"feat(\(.*?\))?:", x["commit"]["message"]) for x in commits)
                     self.store(version=f"v{a}.{b+1}.0" if minor else f"v{a}.{b}.{c+1}", notes=notes)
                 save(pending, self.n)
+                require(self.proof(evidence["request"]) == evidence["vote"], "Go modifié")
                 self.store(merging=sha)
                 self.api(f"/pulls/{pr['number']}/merge", "PUT",
-                         dict(sha=sha, merge_method=self.project["release"]["merge"]))
+                         dict(sha=sha, merge_method=self.project["release"].get("merge", "rebase")))
                 pr = self.pull()
             require(pr["merged"] and self.t.get("merging") == sha and pr["merge_commit_sha"], "fusion non confirmée")
             merged, tag = pr["merge_commit_sha"], self.t["version"]
@@ -128,8 +129,8 @@ class Flow(Ticket):
             release = self.api(url)
             require(release["tag_name"] == tag and not release["draft"], "release non confirmée")
             self.store(merged=merged, release=release["html_url"])
-            pending.unlink(missing_ok=True)
-            return self.transition("released", f"Publié {tag} · {release['html_url']}")
+            result = self.transition("released", f"Publié {tag} · {release['html_url']}")
+            return result
 
     def discover(self, data):
         import json

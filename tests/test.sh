@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The kit's own tests. Needs: bash, git, python3 with PyYAML, yq (mikefarah v4).
+# The kit's own tests. Needs: bash, git, python3 with PyYAML.
 #   uv run --no-project --with pyyaml bash tests/test.sh
 set -euo pipefail
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -9,6 +9,8 @@ ok()  { pass=$((pass + 1)); printf '  \033[32m✓\033[0m %s\n' "$1"; }
 ko()  { fail=$((fail + 1)); printf '  \033[31m✗\033[0m %s\n' "$1"; }
 check() { if eval "$2" >/dev/null 2>&1; then ok "$1"; else ko "$1"; fi; }
 
+echo "Hybrid"
+TMPDIR="$TMP" timeout 90s python3 -B "$KIT/tests/hybrid.py"
 echo "Shell scripts"
 for f in "$KIT"/install/*.sh "$KIT"/squad/*.sh "$KIT"/tests/*.sh; do
   check "bash -n $(basename "$f")" "bash -n '$f'"
@@ -86,15 +88,21 @@ check "check lists the repo file to copy" "grep -A1 'Your repo' '$U/report.txt' 
 check "check shows the changelog" "grep -q 'A new thing' '$U/report.txt'"
 check "check changes nothing" "upd check >/dev/null && ! grep -q '# changed' '$U/kit/squad/bots/dev/SOUL.md'"
 cp -R "$U/new" "$U/broken"; sed -i.bak 's/^REQUIRED = \[/REQUIRED = ["a_new_field", /' "$U/broken/squad/render.py"
-{ SQUAD_HOME="$U/home/.squad" KIT_FROM="$U/broken" bash "$U/kit/squad/update.sh" apply || true; } > "$U/blocked.txt" 2>&1
+{ SQUAD_HOME="$U/home/.squad" KIT_FROM="$U/broken" bash "$U/kit/squad/update.sh" check || true; } > "$U/blocked.txt" 2>&1
 check "blocks a kit that cannot render the profile" "grep -q 'BLOCKED' '$U/blocked.txt' && grep -q 'a_new_field' '$U/blocked.txt'"
 check "a blocked update changes nothing" "! grep -q '# changed' '$U/kit/squad/bots/dev/SOUL.md'"
+upd check >/dev/null
 check "apply installs the new kit" "upd apply | grep -q UPDATED && grep -q '# changed' '$U/kit/squad/bots/dev/SOUL.md'"
 check "apply keeps a backup" "ls -d '$U'/kit.bak-* && ! grep -q '# changed' '$U'/kit.bak-*/squad/bots/dev/SOUL.md"
 check "up to date after apply" "upd check | grep -q 'UP TO DATE'"
+check "rollback restores previous kit" "upd rollback '$U'/kit.bak-* && ! grep -q '# changed' '$U/kit/squad/bots/dev/SOUL.md'"
+upd check >/dev/null
+echo "# unseen change" >> "$U/new/squad/bots/dev/SOUL.md"
+check "different candidate after check refused" "! upd apply"
+check "previous kit left intact" "! grep -q '# changed' '$U/kit/squad/bots/dev/SOUL.md'"
 
 echo "factory-guard"
-yq '.jobs.guard.steps[1].run' "$KIT/templates/.github/workflows/factory-guard.yml" | sed "s|/tmp/project.yaml|$TMP/project.yaml|g" > "$TMP/guard.sh"
+python3 -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))["jobs"]["guard"]["steps"][1]["run"])' "$KIT/templates/.github/workflows/factory-guard.yml" > "$TMP/guard.sh"
 G="$TMP/repo"; git init -q -b main "$G"; cd "$G"
 git config user.email t@t; git config user.name t
 mkdir -p .factory docs/specs src tests

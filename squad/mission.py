@@ -8,9 +8,18 @@ import time
 import yaml
 
 from ports import one, read
-from projects import KIT, fingerprint
+from projects import KIT
 from render import role_settings
 from storage import clean, lock, require, save
+
+
+class GuardFailure(ValueError):
+    pass
+
+
+class TestFailure(ValueError):
+    pass
+
 
 ROLES = {"ready-for-spec": "spec", "spec-changes": "spec", "spec-review": "spec-review",
          "ready-for-tests": "tests", "ready-for-dev": "dev", "in-review": "review"}
@@ -45,10 +54,23 @@ def checks(port, p, sha, red=None):
     names = {r["name"] for r in runs if r["app"]["slug"] == "github-actions" and r["head_sha"] == sha}
     require({"guard", p["ci"]} <= names and p["ci"] != "guard", "guard ou tests absents")
     require(all(r["status"] == "completed" for r in runs), "CI en attente")
+    if any(r["name"] == "guard" and r["conclusion"] != "success" for r in runs):
+        raise GuardFailure("guard-violation")
+    guard = one([r for r in runs if r["name"] == "guard"])
+    require(guard and guard["app"]["slug"] == "github-actions", "guard ambigu")
+    match = re.fullmatch(r"https://github.com/" + re.escape(p["repo"]) +
+                         r"/actions/runs/(\d+)/job/\d+(?:\?[^ ]*)?", guard["details_url"])
+    require(match, "provenance guard")
+    workflow = port.api("/actions/runs/" + match[1])
+    require(workflow["head_sha"] == sha and workflow["event"] == "pull_request" and
+            workflow["path"] == ".github/workflows/factory-guard.yml", "mauvais workflow")
     if red:
         job = one([r for r in runs if r["name"] == p["ci"] and r["conclusion"] == "failure"])
         require(job and job["head_sha"] == sha and job["app"]["slug"] == "github-actions", "Red absent")
-        logs = port.gh("api", f"repos/{p['repo']}/actions/jobs/{job['id']}/logs")
+        location = re.fullmatch(r"https://github.com/" + re.escape(p["repo"]) +
+                                r"/actions/runs/\d+/job/(\d+)(?:\?[^ ]*)?", job["details_url"])
+        require(location, "job Actions introuvable")
+        logs = port.gh("api", f"repos/{p['repo']}/actions/jobs/{location[1]}/logs")
         require(re.fullmatch(r"AC[1-9]\d*", red["criterion"]) and red["criterion"] in logs
                 and red["expected"] and red["actual"] and red["actual"] != red["expected"]
                 and all(v in logs for v in (red["actual"], red["expected"]))
@@ -56,7 +78,8 @@ def checks(port, p, sha, red=None):
                 and not re.search("SyntaxError|ImportError|ModuleNotFound|command not found|collection error", logs, re.I),
                 "Red non fonctionnel")
         runs = [r for r in runs if r != job]
-    require(all(r["conclusion"] == "success" for r in runs), "échec CI ou guard")
+    if any(r["conclusion"] != "success" for r in runs):
+        raise TestFailure("échec CI")
     require(port.api(f"/commits/{sha}/status")["total_count"] == 0 or
             port.api(f"/commits/{sha}/status")["state"] == "success", "statut externe")
 
@@ -82,6 +105,8 @@ class Ticket:
         self.p = state["plan"]
         self.home = Path(self.p["home"])
         self.project = yaml.safe_load((self.home/"project.yaml").read_text())
+        self.project["paths"] = {"specs": "specs/", "tests": "tests/", "protected": [".github/", ".factory/"],
+                                 **self.project.get("paths", {})}
         self.n = number
         self.path = self.home.parent/"tickets"/f"{number}.json"
         self.issue = f"/issues/{number}"
@@ -119,6 +144,12 @@ class Ticket:
         self.api(self.issue, "PATCH", dict(labels=labels + ["factory:" + item["stage"]]))
         del self.t["pending"]
         self.store(stage=item["stage"], active=None)
+        if item["stage"] == "released":
+            pending = self.home.parent/"publishing.json"
+            if read(pending) == self.n:
+                pending.unlink(missing_ok=True)
+        with self.path.with_suffix(".jsonl").open("a") as log:
+            print(json.dumps([time.time(), item["stage"], self.t.get("sha"), item["id"]]), file=log)
         return item["stage"]
 
     def pull(self, expected=None):
@@ -128,11 +159,23 @@ class Ticket:
                 and pr["head"]["sha"] == (expected or self.t["sha"]), "PR ou HEAD incorrect")
         return pr
 
+    def resume(self):
+        require(self.t.get("active"), "aucune mission active")
+        if self.t.get("result"):
+            return self.result(self.t["result"])
+        if not self.t.get("launch_requested"):
+            return self.transition(self.t["stage"], "Préparation interrompue avant envoi, reprise autorisée")
+        return dict(status="vérifier le dispatch Orca avant toute intervention",
+                    active=self.t["active"], receipt=self.t.get("receipt"), worktree=self.t.get("worktree"))
+
     def dispatch(self):
         stage = self.stage()
         role = ROLES[stage]
         require(not self.t.get("active") and "factory:in-progress" not in self.labels
                 and self.t.get("stage") == stage and self.t.get("product_go"), "mission bloquée")
+        if not self.t.get("pr"):
+            proof = self.t["product_go"]
+            require(self.proof(proof["request"]) == proof["vote"], "Go produit révoqué")
         if "pr" in self.t:
             pr = self.pull()
             require(pr["state"] == "open" and pr["draft"], "PR brouillon requise")
@@ -141,11 +184,14 @@ class Ticket:
             require(stage == "ready-for-spec" and not self.api("/git/ref/heads/" + self.branch, missing=True),
                     "branche occupée")
             sha = self.api("/commits/" + self.p["branch"])["sha"]
+            require(sha == proof["request"]["subject"]["base"], "base produit modifiée")
         if role == "dev":
             require(self.t.get("red"), "preuve Red absente")
         context = dict(repo=self.p["repo"], issue=self.n, role=role, pr=self.t.get("pr"),
                        base=sha, branch=self.branch, attempt=secrets.token_hex(8))
-        self.store(active=context, started=time.time())
+        if role == "review":
+            checks(self.port, self.p, sha)
+        self.store(active=context, started=time.time(), launch_requested=False, receipt=None, result=None, worktree=None)
         self.api(self.issue + "/labels", "POST", dict(labels=["factory:in-progress"]))
         clone = self.p["clone"]
         self.port.git(clone, "fetch", "origin", sha)
@@ -160,6 +206,10 @@ class Ticket:
         self.store(worktree=worktree)
         context["local_branch"] = name
         instructions = contract(self.home, self.project, role)
+        instructions += "\nPolicy:\n" + (self.home/"policy.yaml").read_text()
+        if role in REVIEWS:
+            instructions += "\nReview git diff " + pr["base"]["sha"] + "..." + sha
+            self.port.git(clone, "fetch", "origin", pr["base"]["sha"])
         spec = (instructions + "\n" + json.dumps(context) +
                 "\nReturn JSON repeating these fields plus sha, verdict, evidence (text), rules (list), "
                 "and for tests red {criterion: AC1, expected: string, actual: string}. "
@@ -169,8 +219,10 @@ class Ticket:
                                 feedback=self.t.get("feedback") if role not in REVIEWS else None)))
         settings = role_settings(self.project, [d.name for d in (KIT/"squad/bots").iterdir() if d.is_dir()])[role]
         flags = [x for k, v in settings.items() for x in ("--"+k, v)]
+        self.store(launch_requested=True)
         receipt = self.port.orca("orchestration", "worker-start", "--worktree", "id:" + worktree,
                                  "--spec-file", "-", *flags, stdin=spec)
+        require(receipt, "dispatch sans reçu")
         self.store(receipt=receipt)
         return receipt
 
@@ -193,6 +245,7 @@ class Ticket:
         if role in REVIEWS:
             require(sha == c["base"], "revue non conforme")
             self.pull()
+            self.t.setdefault("reports", []).append(result)
             if verdict == "changes":
                 key = "spec-rounds" if role == "spec-review" else "review-rounds"
                 count = self.t.get(key, 0) + 1
@@ -204,7 +257,12 @@ class Ticket:
             self.store(gate="spec" if role == "spec-review" else "release", rules=result["rules"])
             return self.transition("gate", evidence)
         require(verdict == "pass", "verdict inattendu")
-        lane(git, c["base"], sha, role, self.project["paths"])
+        if role == "tests":
+            require(isinstance(result.get("red"), dict) and result["red"], "Red absent")
+        try:
+            lane(git, c["base"], sha, role, self.project["paths"])
+        except ValueError as error:
+            return self.request("guard-violation", self.stage(), str(error))
         require(git("remote", "get-url", "--push", "origin") == f"https://github.com/{self.p['repo']}.git",
                 "origine du worker")
         self.store(result=result)
@@ -220,11 +278,22 @@ class Ticket:
         pr = self.pull(sha)
         require(pr["draft"] and pr["state"] == "open", "PR incorrecte")
         self.store(sha=sha)
-        if role == "tests":
-            require(result["red"], "Red absent")
-            checks(self.port, self.p, sha, result["red"])
-            self.store(red=dict(sha=sha, proof=result["red"]))
-        if role == "dev":
-            checks(self.port, self.p, sha)
+        try:
+            if role == "tests":
+                checks(self.port, self.p, sha, result["red"])
+                self.store(red=dict(sha=sha, proof=result["red"]))
+            if role == "dev":
+                checks(self.port, self.p, sha)
+        except GuardFailure:
+            return self.request("guard-violation", self.stage(), evidence)
+        except TestFailure:
+            if role != "dev":
+                raise
+            count = self.t.get("dev_attempts", 0) + 1
+            self.store(dev_attempts=count, feedback="CI rouge, analyser les erreurs")
+            if count >= 3:
+                return self.request("dev-attempts", "ready-for-dev", evidence)
+            return self.transition("ready-for-dev", "CI rouge, nouvelle tentative")
+        self.t.setdefault("reports", []).append(result)
         return self.transition({"spec": "spec-review", "tests": "ready-for-dev", "dev": "in-review"}[role],
                                f"PR #{self.t['pr']}\n{evidence}")

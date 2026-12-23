@@ -22,6 +22,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Check each squad commit stays in its role's lane
         env:
@@ -30,45 +31,51 @@ jobs:
           REF: ${{ github.head_ref }}
           BASE_REF: ${{ github.base_ref }}
         run: |
-          # Read the lanes from the base branch: a PR cannot widen its own lane.
-          # The PR that adds the profile has none on its base: fall back to the defaults.
-          git show "$BASE:.factory/project.yaml" > /tmp/project.yaml 2>/dev/null || echo '{}' > /tmp/project.yaml
-          specs=$(yq '.paths.specs // "specs/"' /tmp/project.yaml)
-          tests=$(yq '.paths.tests // "tests/"' /tmp/project.yaml)
-          protected=$(yq '(.paths.protected // [".github/", ".factory/"]) | join("|")' /tmp/project.yaml)
-          esc() { printf '%s' "$1" | sed 's/[.[\*^$()+?{}]/\\&/g'; }
-          s=$(esc "$specs"); t=$(esc "$tests"); p=$(esc "$protected"); p=${p//\\|/|}
-          echo "Lanes: specs=$specs tests=$tests protected=$protected"
+          python3 -I -c 'import yaml' || sudo apt-get install -y python3-yaml
+          python3 -I - <<'PYTHON'
+          import os
+          import subprocess
+          import yaml
 
-          squad=false; case "${REF:-}" in factory/*) squad=true ;; esac
-          echo "Squad branch: $squad"
+          def git(*args):
+              return subprocess.check_output(["git", *args]).decode("utf-8")
 
-          # Commits already on the base branch (brought in by a merge or a rebase) are not the PR's.
-          tip=$(git rev-parse -q --verify "origin/${BASE_REF:-}^{commit}" 2>/dev/null || true)
-
-          status=0
-          for sha in $(git rev-list --reverse "$BASE..$HEAD" ${tip:+--not "$tip"}); do
-            role=$(git log -1 --format='%(trailers:key=Factory-Role,valueonly)' "$sha" | head -n1 | tr -d '[:space:]')
-            case "$role" in
-              spec|tests|dev) lane=$role; who=$role ;;
-              *)
-                [ -n "$role" ] && echo "::warning::Unknown role '$role' on ${sha:0:7}"
-                [ "$squad" = true ] || continue
-                lane=dev; who="${role:-no role}" ;;
-            esac
-            subject=$(git log -1 --format='%s' "$sha")
-            files=$(git diff-tree --no-commit-id --name-only -r "$sha")
-            case "$lane" in
-              spec)  bad=$(echo "$files" | grep -Ev "^$s" || true) ;;
-              tests) bad=$(echo "$files" | grep -Ev "^$t" || true) ;;
-              dev)   bad=$(echo "$files" | grep -E "^($s|$t|$p)" || true) ;;
-            esac
-            if [ -n "$bad" ]; then
-              echo "::error::Commit ${sha:0:7} ($who) \"$subject\" leaves its lane:"
-              echo "$bad" | sed 's/^/  - /'
-              status=1
-            else
-              echo "✅ ${sha:0:7} ($who) \"$subject\""
-            fi
-          done
-          exit $status
+          base, head = os.environ["BASE"], os.environ["HEAD"]
+          source = base + ":.factory/project.yaml"
+          profile = {}
+          if git("ls-tree", base, "--", ".factory/project.yaml"):
+              profile = yaml.safe_load(git("show", source))
+          paths = profile.get("paths", {})
+          specs = paths.get("specs", "specs/")
+          tests = paths.get("tests", "tests/")
+          protected = (".github/", ".factory/", *paths.get("protected", []))
+          squad = os.environ.get("REF", "").startswith("factory/")
+          exclusions = []
+          ref = "refs/remotes/origin/" + os.environ.get("BASE_REF", "")
+          if subprocess.run(["git", "show-ref", "--verify", "--quiet", ref]).returncode == 0:
+              exclusions = ["--not", ref]
+          failed = False
+          for sha in git("rev-list", "--reverse", base+".."+head, *exclusions).splitlines():
+              role = git("log", "-1", "--format=%(trailers:key=Factory-Role,valueonly)", sha).strip()
+              if role not in ("spec", "tests", "dev"):
+                  if not squad:
+                      continue
+                  role = "dev"
+              parents = git("rev-list", "--parents", "-1", sha).split()[1:]
+              if len(parents) > 1:
+                  # Only ignore clean integrations of the base. Conflict resolutions need human review.
+                  tree = git("merge-tree", "--write-tree", *parents).strip() if len(parents) == 2 else ""
+                  if tree != git("rev-parse", sha+"^{tree}").strip():
+                      raise SystemExit("unverified merge")
+                  continue
+              names = git("diff-tree", "--root", "--no-commit-id", "--no-renames", "--name-only",
+                          "-z", "-r", sha).rstrip(chr(0)).split(chr(0))
+              for name in names:
+                  if not name:
+                      continue
+                  lane = "spec" if name.startswith(specs) else "tests" if name.startswith(tests) else "dev"
+                  if name.startswith(protected) or role != lane:
+                      print(f"::error::Commit {sha[:7]} ({role}) leaves its lane: {name!r}")
+                      failed = True
+          raise SystemExit(failed)
+          PYTHON
