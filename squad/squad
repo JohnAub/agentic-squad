@@ -17,6 +17,8 @@ def run(args, state):
     job = "technical" if args.action == "result" else args.job
     p = state["plan"]
     require(args.id == p["product_id"], "produit incorrect")
+    require(state["phase"] == "active", f"Produit inactif ({state['phase']}). Vérifier squad doctor {args.id} "
+                                        f"avant squad resume {args.id}")
     port = Ports(p, JOBS[job][0])
     home = routed(port, state, job)
     if args.action == "resume":
@@ -105,7 +107,7 @@ def main():
         from operations import operate
         print(json.dumps(operate(args), ensure_ascii=False))
     elif args.action in ("run", "result") or (args.action == "resume" and args.issue):
-        print(json.dumps(run(args, read(root/args.id/"state.json")), ensure_ascii=False))
+        print(json.dumps(run(args, reg.installation(root/args.id)), ensure_ascii=False))
     elif args.action == "list":
         for path in root.glob("*/state.json"):
             state = read(path)

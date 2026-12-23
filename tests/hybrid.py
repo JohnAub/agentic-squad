@@ -11,30 +11,33 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
+from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"squad"))
 from flow import Flow
 from mission import lane
 from operations import doctor, switch, replan
-from ports import read
+from ports import Ports, read
 from projects import KIT, apply, fingerprint, plan, prepare
 from storage import lock
-from team import routed
+from team import routed, schedule_digest
 
 
 class Server:
     def __init__(self):
         self.bots = []
         self.offers = []
+        self.purposes = {}
         self.jobs = []
         self.repos = []
 
     def accept(self):
         for name in self.offers:
-            self.bots.append({"name": name})
+            self.bots.append({"name": name, "id": str(uuid4())})
             dest = Path(os.environ["ORCA_BOTS_DIR"])/name
             dest.mkdir(parents=True)
-            (dest/"SOUL.md").write_text("approved")
+            (dest/"SOUL.md").write_text(self.purposes[name] + "\n")
         self.offers.clear()
 
 
@@ -70,10 +73,13 @@ class Fake:
         elif args[:2] == ("bot", "create"):
             assert "--offer" in args
             self.server.offers.append(opt("name"))
+            self.server.purposes[opt("name")] = opt("purpose")
         elif args[:2] == ("automations", "create"):
             assert "--disabled" in args
             self.server.jobs.append(dict(name=opt("name"), id=opt("name"), bot=opt("bot"),
-                                         prompt=opt("prompt"), precheck=opt("precheck"), enabled=False))
+                                         prompt=opt("prompt"), precheck=opt("precheck"), enabled=False,
+                                         trigger=opt("trigger"), timezone=opt("timezone"), agent=opt("agent"),
+                                         **({"model": opt("model")} if "--model" in args else {})))
         elif args[:2] == ("automations", "edit"):
             next(x for x in self.server.jobs if x["id"] == args[2])["enabled"] = "--enabled" in args
         elif args[:2] == ("worktree", "create"):
@@ -265,6 +271,177 @@ class Scenario(unittest.TestCase):
         self.assertNotEqual(cli("resume", "cafe").returncode, 0)
         self.assertFalse(cli("list").stdout)
         self.assertFalse(list(Path(os.environ["SQUAD_CLONES"]).iterdir()))
+
+    def test_before_activation(self):
+        env = os.environ.copy()
+        env.pop("SQUAD_GRANT", None)
+
+        def cli(*args):
+            return subprocess.run([sys.executable, KIT/"squad/squad", *args], env=env, text=True,
+                                  capture_output=True, timeout=10)
+
+        def refused(message):
+            for args in [("doctor", "alpha"), ("run", "alpha", "qualification", "--check")]:
+                result = cli(*args)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertNotRegex(result.stderr, "Traceback|NoneType|SQUAD_GRANT")
+
+        refused("inconnu")
+        self.assertEqual(cli("init", "alpha", "alpha/api", "--scope", "lab", "--owner", "ada",
+                             "--profile", "hybrid").returncode, 0)
+        state = Path(env["SQUAD_REGISTRY"])/"alpha/state.json"
+        refused("squad plan alpha")
+        self.assertFalse(state.exists())
+        self.assertFalse(list(Path(env["SQUAD_CLONES"]).iterdir()))
+        for broken in ("null", "{}", "{"):
+            state.write_text(broken)
+            refused("corrompu")
+
+    def start_cards(self):
+        p = prepare(SimpleNamespace(id="alpha", action="init", repo="alpha/api", scope="lab",
+                                    owner=["ada"], branch="main", test=None, ci="tests",
+                                    profile="hybrid", publish=False, visibility="private"))
+        plan(p)
+        return Fake(p, self.server), Path(p["home"]).parents[1]/"cards.json"
+
+    def test_refused_offer(self):
+        port, cards = self.start_cards()
+        # Real CLI envelope, no server or chat involved.
+        error = dict(ok=False, error=dict(code="invalid_argument", message="Run this from a bot's chat."))
+        refusal = subprocess.CompletedProcess([], 1, json.dumps(error), "")
+        original = port.orca
+        names = []
+
+        def send(*args):
+            if args[:2] == ("bot", "create"):
+                names.append(args[args.index("--name")+1])
+                with patch("ports.subprocess.run", return_value=refusal):
+                    return Ports.orca(Ports.__new__(Ports), *args)
+            return original(*args)
+
+        port.orca = send
+        for go in (fingerprint(port.p), None):
+            with self.assertRaises(RuntimeError):
+                apply("alpha", go, port)
+        self.assertEqual(names, ["scope-lab-foreman"] * 2)
+        self.assertFalse(read(cards, {}))
+
+    def test_uncertain_offer(self):
+        port, cards = self.start_cards()
+        original = port.orca
+
+        def lost(*args):
+            result = original(*args)
+            if args[:2] == ("bot", "create"):
+                raise subprocess.TimeoutExpired("orca-ide", 120)
+            return result
+
+        port.orca = lost
+        with self.assertRaises(subprocess.TimeoutExpired):
+            apply("alpha", fingerprint(port.p), port)
+        port.orca = original
+        with self.assertRaisesRegex(ValueError, "incertain"):
+            apply("alpha", None, port)
+        self.assertEqual(self.server.offers, ["scope-lab-foreman"])
+        self.server.accept()
+        soul = Path(os.environ["ORCA_BOTS_DIR"])/"scope-lab-foreman/SOUL.md"
+        purpose = soul.read_text()
+        soul.write_text("unrelated")
+        with self.assertRaisesRegex(ValueError, "incertain"):
+            apply("alpha", None, port)
+        self.assertEqual(soul.read_text(), "unrelated")
+        soul.write_text(purpose)
+        self.assertEqual(apply("alpha", None, port), "waiting-cards")
+        self.assertEqual(apply("alpha", None, port), "waiting-cards")
+        self.assertEqual(len(self.server.offers), 4)
+        legacy = {name: {"key": entry["key"]} for name, entry in read(cards).items()}
+        cards.write_text(json.dumps(legacy))
+        with self.assertRaisesRegex(ValueError, "incertain"):
+            apply("alpha", None, port)
+        self.server.accept()
+        self.assertEqual(apply("alpha", None, port), "active")
+        self.assertFalse(self.server.offers)
+
+    def test_schedule_recovery(self):
+        port, _ = self.start_cards()
+        self.assertEqual(apply("alpha", fingerprint(port.p), port), "waiting-cards")
+        check = subprocess.run([sys.executable, KIT/"squad/squad", "run", "alpha", "qualification", "--check"],
+                               text=True, capture_output=True, timeout=10)
+        self.assertEqual(check.returncode, 1)
+        self.assertIn("inactif (waiting-cards)", check.stderr)
+        self.server.accept()
+        original = port.orca
+
+        def lost(*args):
+            result = original(*args)
+            if args[:2] == ("automations", "create"):
+                row = self.server.jobs[-1]
+                row["precheck"] = dict(command=row["precheck"], timeoutSeconds=60)
+                raise InterruptedError("lost receipt")
+            return result
+
+        port.orca = lost
+        with self.assertRaises(InterruptedError):
+            apply("alpha", None, port)
+        port.orca = original
+        self.assertEqual(len(self.server.jobs), 1)
+        self.assertEqual(apply("alpha", None, port), "active")
+        self.assertEqual(len(self.server.jobs), 6)
+        self.assertEqual(sum(r["enabled"] for r in self.server.jobs), 5)
+
+    def test_codex_fixture(self):
+        port, _ = self.start_cards()
+        cards = {name: dict(installed=True, botId=str(uuid4())) for name in port.p["bots"]}
+        bots = [dict(name=name, id=card["botId"]) for name, card in cards.items()]
+        for job in port.p["jobs"]:
+            job.pop("model", None)
+            job["agent"] = "codex"
+            uid = cards[job["bot"]]["botId"]
+            row = dict(id=str(uuid4()), name=job["name"], prompt=job["prompt"], enabled=job["enabled"],
+                       bot=dict(botId=uid, runsIn="new", agentSetup=dict(agent="codex"), resultsTo="chat"),
+                       precheck=dict(command=job["precheck"], timeoutSeconds=60),
+                       timezone="Europe/Paris", rrule=job["trigger"])
+            payload = dict(ok=True, result=dict(automations=[row]))
+            client = Ports.__new__(Ports)
+            with patch.object(client, "command", return_value=json.dumps(payload)):
+                self.assertEqual(schedule_digest(client.rows("automations")[0], job, bots, cards),
+                                 schedule_digest(job, job, bots, cards))
+
+    def test_orca_automations(self):
+        port, state = self.setup_product()
+        before = doctor(port, state)
+        for row in self.server.jobs:
+            uid = next(bot["id"] for bot in self.server.bots if bot["name"] == row["bot"])
+            setup = {key: row.pop(key) for key in ("agent", "model") if key in row}
+            row.update(bot=dict(botId=uid, runsIn="new", agentSetup=setup, resultsTo="chat"),
+                       precheck=dict(command=row["precheck"], timeoutSeconds=60), rrule=row.pop("trigger"))
+        self.assertEqual(before, doctor(port, state))
+        self.assertEqual(apply("alpha", None, port), "active")
+        self.assertEqual(len(self.server.jobs), 6)
+        row = self.server.jobs[1]
+        directory = Path(port.p["home"]).parent
+        for obj, key, value in [(row["precheck"], "command", "exit 0"), (row["precheck"], "timeoutSeconds", 61),
+                                (row["bot"], "botId", str(uuid4())), (row["bot"], "runsIn", "chat"),
+                                (row["bot"], "resultsTo", "none"), (row["bot"]["agentSetup"], "agent", "codex"),
+                                (row["bot"]["agentSetup"], "model", "different"), (row, "enabled", False),
+                                (row, "timezone", "UTC"), (row, "rrule", "* * * * *"), (row, "prompt", "bad"),
+                                (row, "executionTargetId", "remote"), (row, "projectId", "elsewhere")]:
+            with self.subTest(key=key), patch.dict(obj, {key: value}):
+                with self.assertRaises(ValueError):
+                    doctor(port, state)
+                with self.assertRaises(ValueError):
+                    replan(directory, state, port, SimpleNamespace(publication=None, go=None))
+                with self.assertRaises(ValueError):
+                    apply("alpha", None, port)
+        self.assertEqual(before, doctor(port, state))
+        args = SimpleNamespace(publication="off", go=None)
+        with redirect_stdout(StringIO()) as buf:
+            replan(directory, state, port, args)
+            args.go = buf.getvalue().split()[-1]
+            replan(directory, state, port, args)
+        self.assertEqual(apply("alpha", None, port), "active")
+        self.assertEqual(sum(r["enabled"] for r in self.server.jobs), 5)
 
     def test_pilot(self):
         port, state = self.setup_product()

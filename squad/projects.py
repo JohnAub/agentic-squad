@@ -64,6 +64,29 @@ def roots():
     return root, clones
 
 
+def installation(directory):
+    pid = directory.name
+    path = directory/"state.json"
+    installed = path.exists()
+    if not installed:
+        path = directory/"plan.json"
+        require(path.exists(), f"Produit inconnu {pid}, préparer avec squad init ou squad adopt")
+    error = f"Registre corrompu pour {pid}, vérifier {path.name} et restaurer la sauvegarde"
+    try:
+        data = read(path)
+    except ValueError as exc:
+        raise ValueError(error) from exc
+    require(isinstance(data, dict), error)
+    p = data.get("plan") if installed else data
+    require(isinstance(p, dict) and p.get("product_id") == pid and p.get("profile") in ("classic", "hybrid")
+            and p.get("home") == str(directory/"render") and all(p.get(k) for k in ("kit", "repo", "clone", "jobs")),
+            error)
+    require(installed, f"Produit {pid} non installé. Examiner squad plan {pid} puis, après accord humain, "
+                       f"lancer squad apply {pid} --go <empreinte approuvée>")
+    require(data.get("phase") and data.get("go") == fingerprint(p), error)
+    return data
+
+
 def prepare(args):
     root, clones = roots()
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*", args.repo),

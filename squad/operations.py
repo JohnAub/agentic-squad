@@ -7,20 +7,28 @@ import time
 import tempfile
 
 from ports import Ports, read
-from projects import checkpoint, fingerprint, render, roots, show, target, version
+from projects import checkpoint, fingerprint, installation, render, roots, show, target, version
 from storage import clean, lock, require, save
-from team import install, layout, registry, render_digest
+from team import install, layout, registry, render_digest, schedule_digest
 
 
 def inventory(port, state):
     target(port, state)
     p = state["plan"]
     rows = registry(port)
+    bots = port.rows("bot")
+    cards = read(Path(p["home"]).parents[1]/"cards.json", {})
+    planned = {j["name"]: j for j in p["jobs"]}
     jobs = {}
+    if state["phase"] == "active":
+        require(set(state.get("jobs", {})) == set(planned), "inventaire incomplet")
     for name, uid in state.get("jobs", {}).items():
+        require(name in planned and name in rows and rows[name]["id"] == uid, "automatisation réaffectée")
         row = rows[name]
-        require(row["id"] == uid, "automatisation réaffectée")
-        jobs[name] = dict(id=uid, enabled=row["enabled"], digest=fingerprint([row["prompt"], row["precheck"]]))
+        digest = schedule_digest(row, planned[name], bots, cards)
+        if state["phase"] == "active":
+            require(row["enabled"] == planned[name]["enabled"], "dérive planning")
+        jobs[name] = dict(id=uid, enabled=row["enabled"], digest=digest)
     topics = {}
     for issue in port.pages("/issues?state=open"):
         labels = sorted(x["name"] for x in issue["labels"] if x["name"].startswith(("factory:", "human:")))
@@ -48,10 +56,7 @@ def doctor(port, state):
     if state["phase"] == "active":
         require(state.get("render_digest") == render_digest(home), "dérive rendu")
         souls, jobs = layout(p, home)
-        for job in jobs:
-            row = report["jobs"][job["name"]]
-            require(row["enabled"] == job["enabled"] and
-                    row["digest"] == fingerprint([job["prompt"], job["precheck"]]), "dérive planning")
+        require(jobs == p["jobs"], "dérive planning")
         for name, (text, _) in souls.items():
             dest = clean(Path(os.getenv("ORCA_BOTS_DIR", Path.home()/".orca/bots"))/name/"SOUL.md")
             require(dest.read_text() == text, "dérive bot " + name)
@@ -145,7 +150,7 @@ def operate(args):
     root, _ = roots()
     directory = clean(root/args.id)
     with lock(root/".install"):
-        state = read(directory/"state.json")
+        state = installation(directory)
         port = Ports(state["plan"], "foreman")
         if args.action == "sync":
             return replan(directory, state, port, args)

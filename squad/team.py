@@ -7,7 +7,7 @@ import shlex
 import yaml
 
 from mission import ROLES
-from ports import one, read
+from ports import OfferRefused, one, read
 from projects import KIT, checkpoint, fingerprint, target, version
 from render import role_settings
 from storage import clean, require, save
@@ -77,6 +77,53 @@ def registry(port):
     return {x["name"]: x for x in rows}
 
 
+def precheck(value):
+    if isinstance(value, str):
+        value = dict(command=value, timeoutSeconds=60)
+    require(isinstance(value, dict) and set(value) == {"command", "timeoutSeconds"}
+            and isinstance(value["command"], str) and value["command"]
+            and type(value["timeoutSeconds"]) is int, "précontrôle Orca invalide")
+    return value
+
+
+def bot_id(row):
+    uid = row.get("id", row.get("botId"))
+    require(isinstance(uid, str) and uid and row.get("botId", uid) == uid, "identifiant bot absent ou ambigu")
+    return uid
+
+
+def schedule_digest(row, job, bots, cards):
+    """Check Orca's wire format against the approved job, including the resolved identity."""
+    name = job["bot"]
+    error = "planning divergent: " + job["name"]
+    bot_row = one([b for b in bots if b["name"] == name])
+    require(bot_row and cards.get(name, {}).get("installed"), error)
+    uid = bot_id(bot_row)
+    require(cards[name].get("botId", uid) == uid, error)
+    setup = {k: job[k] for k in ("agent", "model") if k in job}
+    target = dict(botId=uid, runsIn="new", agentSetup=setup, resultsTo="chat")
+    actual = row.get("bot", row.get("botName"))
+    if isinstance(actual, dict):
+        require(actual == target, error)
+    else:
+        require(actual == name and {k: row[k] for k in ("agent", "model") if k in row} == setup, error)
+    require(row.get("botName", name) == name and row.get("botId", uid) == uid
+            and row.get("runsIn", "new") == "new" and row.get("resultsTo", "chat") == "chat"
+            and row.get("executionTargetType", "local") == "local"
+            and row.get("executionTargetId", "local") == "local"
+            and not row.get("projectId") and not row.get("baseBranch")
+            and not row.get("workspaceId") and not row.get("repoId") and not row.get("reuseSession")
+            and not row.get("once") and not row.get("events"), error)
+    require(row.get("name") == job["name"] and row.get("prompt") == job["prompt"]
+            and precheck(row.get("precheck")) == precheck(job["precheck"])
+            and row.get("timezone") == job["timezone"] and row.get("timezoneExplicit", True) is True
+            and row.get("rrule", row.get("trigger")) == job["trigger"]
+            and row.get("trigger", job["trigger"]) == job["trigger"]
+            and isinstance(row.get("enabled"), bool), error)
+    return fingerprint([job["name"], target, job["prompt"], precheck(job["precheck"]),
+                        job["trigger"], job["timezone"]])
+
+
 def render_digest(home):
     files = [home/name for name in ("project.yaml", "policy.yaml", "FLOW.md", "automations.yaml", "labels.yaml")]
     files.extend(sorted((home/"bots").glob("*/SOUL.md")))
@@ -98,28 +145,52 @@ def install(port, state):
         row = one([x for x in bots if x["name"] == name])
         key = fingerprint([text, settings, p["scope"], p["server"]])
         card = offered.get(name)
-        if not card:
+        purpose = text.splitlines()[1].strip() or "Gestion du produit " + p["product_id"]
+        if card is None:
             require(not row and not dest.exists(), "bot existant sans approbation du registre: " + name)
-            offered[name] = dict(key=key)
+            # A crash at any point around the RPC must not cause a second card.
+            offered[name] = dict(key=key, status="uncertain")
             save(root/"cards.json", offered)
-            port.orca("bot", "create", "--offer", "--name", name, "--purpose", text.splitlines()[1].strip()
-                      or "Gestion du produit " + p["product_id"], *flags(settings))
+            try:
+                port.orca("bot", "create", "--offer", "--name", name, "--purpose", purpose,
+                          *flags(settings))
+            except OfferRefused:
+                del offered[name]
+                save(root/"cards.json", offered)
+                raise
+            offered[name]["status"] = "pending"
+            save(root/"cards.json", offered)
             waiting.append(name)
             continue
         require(card["key"] == key, "identité partagée incompatible: " + name)
         if not row or not dest.is_file():
+            # Legacy key-only records were also written before the RPC.
+            require(not card.get("installed") and card.get("status") == "pending",
+                    "Offre incertaine ou bot absent, vérifier la carte et le SOUL dans Orca: " + name)
             waiting.append(name)
             continue
+        uid = bot_id(row)
+        require(card.get("botId", uid) == uid, "bot réaffecté: " + name)
         if not card.get("installed"):
+            # A matching name alone cannot reconcile a lost receipt. Orca writes
+            # the card's purpose on the first line when the owner accepts.
+            if card.get("status") != "pending":
+                current = dest.read_text()
+                require(current == text or current.splitlines()[:1] == [purpose],
+                        "Offre incertaine, vérifier le SOUL avant reprise: " + name)
             dest.write_text(text)
-            card["installed"] = True
-            save(root/"cards.json", offered)
         require(dest.read_text() == text, "SOUL divergent")
+        if not card.get("installed") or "botId" not in card:
+            card.update(installed=True, status="installed", botId=uid)
+            save(root/"cards.json", offered)
     if waiting:
         checkpoint(state, "waiting-cards", waiting=waiting)
         return
     scheduled = state.setdefault("jobs", {})
     rows = registry(port)
+    active = state["phase"] == "active"
+    if active:
+        require(set(scheduled) == {j["name"] for j in jobs}, "inventaire incomplet")
     for job in jobs:
         name = job["name"]
         if name not in rows:
@@ -130,18 +201,26 @@ def install(port, state):
                       *flags({k: v for k, v in job.items() if k != "enabled"}))
             rows = registry(port)
         row = rows[name]
-        require(name in scheduled and scheduled[name] in (None, row["id"])
-                and row.get("bot", row.get("botName")) == job["bot"]
-                and row["prompt"] == job["prompt"] and row["precheck"] == job["precheck"], "planning divergent")
-        scheduled[name] = row["id"]
-        checkpoint(state, "scheduling")
+        require(name in scheduled and scheduled[name] in (None, row["id"]), "planning divergent")
+        schedule_digest(row, job, bots, offered)
+        if active:
+            require(scheduled[name] == row["id"] and row["enabled"] == job["enabled"], "dérive planning")
+        else:
+            require(scheduled[name] or not row["enabled"], "activation prématurée")
+            scheduled[name] = row["id"]
+            checkpoint(state, "scheduling")
+    if active:
+        return
     target(port, state)
     for job in jobs:
         row = rows[job["name"]]
         if row["enabled"] != job["enabled"]:
             port.orca("automations", "edit", row["id"], "--enabled" if job["enabled"] else "--disabled")
     rows = registry(port)
-    require(all(rows[j["name"]]["enabled"] == j["enabled"] for j in jobs), "activation incomplète")
+    for job in jobs:
+        row = rows[job["name"]]
+        schedule_digest(row, job, bots, offered)
+        require(row["id"] == scheduled[job["name"]] and row["enabled"] == job["enabled"], "activation incomplète")
     checkpoint(state, "active", waiting=[], render_digest=render_digest(home))
 
 

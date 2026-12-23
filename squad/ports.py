@@ -16,6 +16,21 @@ def one(rows):
     return rows[0] if rows else None
 
 
+class OfferRefused(RuntimeError):
+    """Orca rejected the request before a card could be sent."""
+
+
+def check_offer_response(raw):
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return
+    error = data.get("error") if isinstance(data, dict) else None
+    if isinstance(error, dict) and data.get("ok") is False and error.get("code") in (
+            "invalid_argument", "permission_denied", "runtime_access_denied"):
+        raise OfferRefused("Offre refusée par Orca, vérifier les paramètres et reprendre depuis un chat de bot autorisé")
+
+
 class Ports:
     def __init__(self, p, actor):
         self.repo = p["repo"]
@@ -44,6 +59,8 @@ class Ports:
             env.update(GH_TOKEN=self.token, GH_HOST="github.com", GH_PROMPT_DISABLED="1",
                        GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
         r = subprocess.run(args, text=True, capture_output=True, timeout=120, env=env, input=data)
+        if args[1:4] == ("bot", "create", "--offer"):
+            check_offer_response(r.stdout or r.stderr)
         if r.returncode:
             if missing and "(HTTP 404)" in r.stderr:
                 return None
@@ -72,6 +89,8 @@ class Ports:
     def orca(self, *args, stdin=None):
         data = json.loads(self.command(os.getenv("ORCA_CLI_COMMAND", "orca-ide"), *args,
                                       "--environment", "local", "--json", data=stdin))
+        if args[:3] == ("bot", "create", "--offer"):
+            require(data.get("ok") is True, "réponse d’offre incertaine")
         require(data.get("ok", True), "Orca refuse la commande")
         return data.get("result", data)
 
